@@ -1,0 +1,27 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode / caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Packaging artifacts
+*.egg-info/
+dist/
+build/
+
+# OS junk
+.DS_Store
+
+# Editor state
+.vscode/
+.idea/
+
+# Local run outputs (CLI writes wherever --output points; keep repo clean if
+# someone points it inside the repo)
+out/
+output/
