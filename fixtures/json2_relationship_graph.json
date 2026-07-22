@@ -1,0 +1,178 @@
+{
+  "_comment": "STATIC FIXTURE — stands in for the upstream logic-enrichment output (JSON 2). Its real schema is owned by another team; this file only needs to be realistic enough to exercise the mapper. Everything here is machine-inferred and deliberately imperfect.",
+  "schema_version": "0.1-fixture",
+  "generated_at": "2026-07-14T09:12:44Z",
+  "category": {
+    "id": "beverages",
+    "name": "Beverages"
+  },
+  "workbook": {
+    "file_name": "Beverages_Planning_FY25.xlsx",
+    "inferred_purpose": "Tracks weekly sales of beverages by shop and plans promotions against yearly targets.",
+    "confidence": 0.71
+  },
+  "sheets": [
+    {
+      "id": "sales",
+      "name": "Sales",
+      "position": 1,
+      "tables": ["weekly_sales", "summary"]
+    },
+    {
+      "id": "reference",
+      "name": "Reference",
+      "position": 2,
+      "tables": ["product_list", "shops"]
+    },
+    {
+      "id": "planning",
+      "name": "Planning",
+      "position": 3,
+      "tables": ["targets", "promotions"]
+    }
+  ],
+  "tables": [
+    {
+      "id": "weekly_sales",
+      "name": "Weekly Sales",
+      "sheet": "sales",
+      "row_count": 60,
+      "inferred_meaning": "One row for every product sold in one shop in one week.",
+      "confidence": 0.88,
+      "columns": [
+        { "name": "week_ending", "inferred_role": "period", "dtype": "date" },
+        { "name": "shop_code", "inferred_role": "identifier", "dtype": "string" },
+        { "name": "product_code", "inferred_role": "identifier", "dtype": "string" },
+        { "name": "units_sold", "inferred_role": "measure", "dtype": "integer" },
+        { "name": "net_sales", "inferred_role": "measure", "dtype": "decimal" }
+      ]
+    },
+    {
+      "id": "summary",
+      "name": "Summary",
+      "sheet": "sales",
+      "row_count": 48,
+      "inferred_meaning": null,
+      "confidence": null,
+      "columns": [
+        { "name": "label", "inferred_role": "unknown", "dtype": "string" },
+        { "name": "period", "inferred_role": "unknown", "dtype": "string" },
+        { "name": "value", "inferred_role": "measure", "dtype": "decimal" },
+        { "name": "variance", "inferred_role": "measure", "dtype": "decimal" }
+      ]
+    },
+    {
+      "id": "product_list",
+      "name": "Product List",
+      "sheet": "reference",
+      "row_count": 55,
+      "inferred_meaning": "One row for each beverage the business sells.",
+      "confidence": 0.93,
+      "columns": [
+        { "name": "product_code", "inferred_role": "identifier", "dtype": "string" },
+        { "name": "product_name", "inferred_role": "label", "dtype": "string" },
+        { "name": "pack_size", "inferred_role": "attribute", "dtype": "string" },
+        { "name": "list_price", "inferred_role": "measure", "dtype": "decimal" }
+      ]
+    },
+    {
+      "id": "shops",
+      "name": "Shops",
+      "sheet": "reference",
+      "row_count": 42,
+      "inferred_meaning": "One row for each shop, with the region it sits in.",
+      "confidence": 0.9,
+      "columns": [
+        { "name": "shop_code", "inferred_role": "identifier", "dtype": "string" },
+        { "name": "shop_name", "inferred_role": "label", "dtype": "string" },
+        { "name": "region", "inferred_role": "attribute", "dtype": "string" },
+        { "name": "opened_on", "inferred_role": "period", "dtype": "date" }
+      ]
+    },
+    {
+      "id": "targets",
+      "name": "Targets",
+      "sheet": "planning",
+      "row_count": 44,
+      "inferred_meaning": "The sales figure each product is expected to reach in each region this year.",
+      "confidence": 0.64,
+      "columns": [
+        { "name": "product_code", "inferred_role": "identifier", "dtype": "string" },
+        { "name": "region", "inferred_role": "attribute", "dtype": "string" },
+        { "name": "target_value", "inferred_role": "measure", "dtype": "decimal" }
+      ]
+    },
+    {
+      "id": "promotions",
+      "name": "Promotions",
+      "sheet": "planning",
+      "row_count": 40,
+      "inferred_meaning": "One row for each promotion that ran, with the dates it covered.",
+      "confidence": 0.57,
+      "columns": [
+        { "name": "promotion_name", "inferred_role": "label", "dtype": "string" },
+        { "name": "starts_on", "inferred_role": "period", "dtype": "date" },
+        { "name": "ends_on", "inferred_role": "period", "dtype": "date" },
+        { "name": "discount_pct", "inferred_role": "measure", "dtype": "decimal" }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "sales_to_shops",
+      "name": "Weekly Sales and Shops",
+      "from": { "table": "weekly_sales", "column": "shop_code" },
+      "to": { "table": "shops", "column": "shop_code" },
+      "inferred_meaning": "Every sales row belongs to one of the shops in the shop list.",
+      "confidence": 0.95,
+      "basis": "confirmed_by_data",
+      "evidence": {
+        "summary": "Every shop code on the sales rows also appears in the shop list.",
+        "metrics": { "match_rate": 1.0, "matched_values": 60, "unmatched_values": 0 },
+        "examples": []
+      }
+    },
+    {
+      "id": "sales_to_products",
+      "name": "Weekly Sales and Product List",
+      "from": { "table": "weekly_sales", "column": "product_code" },
+      "to": { "table": "product_list", "column": "product_code" },
+      "inferred_meaning": "Every sales row refers to one of the products in the product list.",
+      "confidence": 0.72,
+      "basis": "partial_match",
+      "evidence": {
+        "summary": "96 in every 100 product codes on the sales rows appear in the product list; 47 do not.",
+        "metrics": { "match_rate": 0.96, "matched_values": 1053, "unmatched_values": 47 },
+        "examples": ["PRD-2291", "PRD-2318", "PRD-2404", "PRD-2419", "PRD-2450"]
+      }
+    },
+    {
+      "id": "targets_to_products",
+      "name": "Targets and Product List",
+      "from": { "table": "targets", "column": "product_code" },
+      "to": { "table": "product_list", "column": "product_code" },
+      "inferred_meaning": "Each target is set against one of the products in the product list.",
+      "confidence": 0.81,
+      "basis": "confirmed_by_data",
+      "evidence": {
+        "summary": "Every product code used by the targets appears in the product list.",
+        "metrics": { "match_rate": 1.0, "matched_values": 44, "unmatched_values": 0 },
+        "examples": []
+      }
+    },
+    {
+      "id": "promotions_to_sales",
+      "name": "Promotions and Weekly Sales",
+      "from": { "table": "promotions", "column": null },
+      "to": { "table": "weekly_sales", "column": null },
+      "inferred_meaning": null,
+      "confidence": 0.28,
+      "basis": "no_shared_column",
+      "evidence": {
+        "summary": "These two tables share no column, so we could only guess at a link from their names and dates.",
+        "metrics": {},
+        "examples": []
+      }
+    }
+  ]
+}

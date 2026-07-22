@@ -19,8 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 0 complete** — scaffold, tooling, settings, logging, error hierarchy, health endpoint.
-No domain logic yet.
+**Phase 1 complete** — the domain model (anchors, notes, session state), the JSON 2 port and
+fixture adapter, the mapper that turns the upstream graph into notes, and the deterministic
+renderer. No mutation, no sessions, no API, no LLM.
 
 ## Requirements
 
@@ -43,6 +44,14 @@ curl localhost:8000/health
 ```
 
 Interactive API docs at `http://localhost:8000/docs`.
+
+## See the notes
+
+Renders the fixture category's understanding as plain English:
+
+```bash
+uv run python -m interview_agent.dev.render_preview
+```
 
 ## Test
 
@@ -99,13 +108,42 @@ interview_agent/
   settings.py    the only place the environment is read
   logging.py     structlog JSON output + correlation-ID binding
   errors.py      one exception hierarchy, one error envelope
+  domain/        pure model: anchors, notes, evidence, session state
+  ports/         Protocols describing every I/O boundary
+  adapters/      concrete implementations, injected at the edges
+  core/          graph mapping and the deterministic renderer
+  dev/           developer tooling, never imported by the service
+fixtures/        static stand-ins for the upstream artifacts
 tests/
   unit/          pure, fast
   integration/   wired through the app
+  golden/        renderer snapshots
 ```
 
-The remaining packages (`domain/`, `core/`, `ports/`, `adapters/`, `agent/`, `session/`,
-`api/`) arrive in later phases; see the layout in [PLAN.md](PLAN.md#2-repository-layout).
+The remaining packages (`agent/`, `session/`, `api/`) arrive in later phases; see the layout
+in [PLAN.md](PLAN.md#2-repository-layout).
+
+## Anchors
+
+Anchors are the vocabulary the whole system speaks — every note, edit, proposal and log line
+names one. Three forms:
+
+| Form | Example | Addresses |
+|---|---|---|
+| `overall.<facet>` | `overall.purpose` | the workbook as a whole |
+| `<table_id>.<facet>` | `weekly_sales.meaning` | one table |
+| `rel.<rel_id>.<facet>` | `rel.sales_to_products.status` | one link between tables |
+
+Segments are lowercase slugs; `rel` and `overall` are reserved. `Anchor.parse(str(a)) == a`
+for every anchor.
+
+## The notes are generated, never written
+
+`core/renderer.py` turns session state into a list of blocks — headings and addressable note
+blocks — by a fixed template. It is a pure function with no model in the path, and a golden
+snapshot plus a ten-run determinism test hold it to byte-identical output. A further test
+asserts the rendered text contains none of `grain`, `foreign key`, `cardinality`, `schema`,
+`join` or `primary key`: the manager reads business English or nothing.
 
 ## Architecture notes
 

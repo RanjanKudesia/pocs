@@ -1,0 +1,219 @@
+{
+  "blocks": [
+    {
+      "block_id": "heading:overall",
+      "kind": "heading",
+      "level": 1,
+      "text": "About this workbook"
+    },
+    {
+      "anchor": "overall.purpose",
+      "block_id": "note:overall.purpose",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are reasonably sure, but not certain."
+      ],
+      "kind": "note",
+      "label": "Note",
+      "note_kind": "free_note",
+      "state": "unsure",
+      "text": "Tracks weekly sales of beverages by shop and plans promotions against yearly targets."
+    },
+    {
+      "block_id": "heading:sheet:sales",
+      "kind": "heading",
+      "level": 2,
+      "text": "Sales"
+    },
+    {
+      "block_id": "heading:table:weekly_sales",
+      "kind": "heading",
+      "level": 3,
+      "text": "Weekly Sales"
+    },
+    {
+      "anchor": "weekly_sales.meaning",
+      "block_id": "note:weekly_sales.meaning",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are fairly sure of this."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "unsure",
+      "text": "One row for every product sold in one shop in one week."
+    },
+    {
+      "block_id": "heading:table:summary",
+      "kind": "heading",
+      "level": 3,
+      "text": "Summary"
+    },
+    {
+      "anchor": "summary.meaning",
+      "block_id": "note:summary.meaning",
+      "detail": [
+        "We could not work this out. Please tell us."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "open",
+      "text": "Nothing written here yet."
+    },
+    {
+      "block_id": "heading:sheet:reference",
+      "kind": "heading",
+      "level": 2,
+      "text": "Reference"
+    },
+    {
+      "block_id": "heading:table:product_list",
+      "kind": "heading",
+      "level": 3,
+      "text": "Product List"
+    },
+    {
+      "anchor": "product_list.meaning",
+      "block_id": "note:product_list.meaning",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are fairly sure of this."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "unsure",
+      "text": "One row for each beverage the business sells."
+    },
+    {
+      "block_id": "heading:table:shops",
+      "kind": "heading",
+      "level": 3,
+      "text": "Shops"
+    },
+    {
+      "anchor": "shops.meaning",
+      "block_id": "note:shops.meaning",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are fairly sure of this."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "unsure",
+      "text": "One row for each shop, with the region it sits in."
+    },
+    {
+      "block_id": "heading:sheet:planning",
+      "kind": "heading",
+      "level": 2,
+      "text": "Planning"
+    },
+    {
+      "block_id": "heading:table:targets",
+      "kind": "heading",
+      "level": 3,
+      "text": "Targets"
+    },
+    {
+      "anchor": "targets.meaning",
+      "block_id": "note:targets.meaning",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are reasonably sure, but not certain."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "unsure",
+      "text": "The sales figure each product is expected to reach in each region this year."
+    },
+    {
+      "block_id": "heading:table:promotions",
+      "kind": "heading",
+      "level": 3,
+      "text": "Promotions"
+    },
+    {
+      "anchor": "promotions.meaning",
+      "block_id": "note:promotions.meaning",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "This is little more than a guess."
+      ],
+      "kind": "note",
+      "label": "What one row means",
+      "note_kind": "grain",
+      "state": "unsure",
+      "text": "One row for each promotion that ran, with the dates it covered."
+    },
+    {
+      "block_id": "heading:relationships",
+      "kind": "heading",
+      "level": 2,
+      "text": "How the tables fit together"
+    },
+    {
+      "anchor": "rel.sales_to_shops.status",
+      "block_id": "note:rel.sales_to_shops.status",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are fairly sure of this.",
+        "Every shop code on the sales rows also appears in the shop list."
+      ],
+      "kind": "note",
+      "label": "Weekly Sales and Shops",
+      "note_kind": "relationship",
+      "state": "unsure",
+      "text": "Every sales row belongs to one of the shops in the shop list."
+    },
+    {
+      "anchor": "rel.sales_to_products.status",
+      "block_id": "note:rel.sales_to_products.status",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are reasonably sure, but not certain.",
+        "96 in every 100 product codes on the sales rows appear in the product list; 47 do not.",
+        "For example: PRD-2291, PRD-2318, PRD-2404, PRD-2419, PRD-2450, and 42 more."
+      ],
+      "kind": "note",
+      "label": "Weekly Sales and Product List",
+      "note_kind": "relationship",
+      "state": "unsure",
+      "text": "Every sales row refers to one of the products in the product list."
+    },
+    {
+      "anchor": "rel.targets_to_products.status",
+      "block_id": "note:rel.targets_to_products.status",
+      "detail": [
+        "This is our reading of it. Please confirm or correct it.",
+        "We are reasonably sure, but not certain.",
+        "Every product code used by the targets appears in the product list."
+      ],
+      "kind": "note",
+      "label": "Targets and Product List",
+      "note_kind": "relationship",
+      "state": "unsure",
+      "text": "Each target is set against one of the products in the product list."
+    },
+    {
+      "anchor": "rel.promotions_to_sales.status",
+      "block_id": "note:rel.promotions_to_sales.status",
+      "detail": [
+        "We could not work this out. Please tell us.",
+        "This is little more than a guess.",
+        "These two tables share no column, so we could only guess at a link from their names and dates."
+      ],
+      "kind": "note",
+      "label": "Promotions and Weekly Sales",
+      "note_kind": "relationship",
+      "state": "open",
+      "text": "Nothing written here yet."
+    }
+  ],
+  "category_id": "beverages",
+  "title": "What we understand about Beverages"
+}
