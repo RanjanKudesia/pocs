@@ -8,6 +8,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.evidence import Evidence
 from interview_agent.domain.notes import Note
 from interview_agent.domain.session import SessionState
 
@@ -64,9 +65,13 @@ class Change(BaseModel, frozen=True):
         default=None,
         description="Why the manager committed this despite contradicting evidence.",
     )
-    evidence_summary: str | None = Field(
+    overridden_evidence: Evidence | None = Field(
         default=None,
-        description="The evidence that was overridden, recorded alongside the claim.",
+        description="The evidence that was overridden, kept alongside the claim.",
+    )
+    confirmed_by_manager: bool = Field(
+        default=False,
+        description="Set when a manager has explicitly approved a large or contested change.",
     )
 
     def touched_anchors(self) -> frozenset[Anchor]:
@@ -88,6 +93,7 @@ class Change(BaseModel, frozen=True):
             deltas=tuple(delta.inverse() for delta in self.deltas),
             reason=f"Undo of {self.change_id}.",
             inverse_of=self.change_id,
+            confirmed_by_manager=True,
         )
 
 
@@ -97,6 +103,10 @@ def apply_change(state: SessionState, change: Change) -> SessionState:
     Order is preserved — an existing note is replaced where it sits, a new one is
     appended, and a removal closes the gap. This is the only function that turns a
     change into state, so folding a log and applying as you go cannot diverge.
+
+    A removal that is later undone puts the line back at the end of the list rather
+    than where it sat, since nothing records its position. The renderer groups by
+    sheet and table, so the document the manager reads is unaffected.
     """
     notes = list(state.notes)
     position = {note.anchor: index for index, note in enumerate(notes)}

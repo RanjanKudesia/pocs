@@ -80,6 +80,7 @@ def test_fold_equals_applied_state_over_random_change_sequences(
                 deltas=(delta,),
                 origin=ChangeOrigin.DIRECT_EDIT,
                 actor="alex.manager",
+                confirmed_by_manager=True,
             )
         )
 
@@ -104,6 +105,7 @@ def test_sequence_numbers_are_dense_and_increasing(
                 deltas=(delta,),
                 origin=ChangeOrigin.DIRECT_EDIT,
                 actor="alex.manager",
+                confirmed_by_manager=True,
             )
         )
 

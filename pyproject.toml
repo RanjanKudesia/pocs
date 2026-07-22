@@ -83,6 +83,11 @@ ignore = [
 # absolutely as `interview_agent.logging`, so it shadows nothing in practice.
 "interview_agent/logging.py" = ["A005"]
 
+[tool.ruff.lint.pylint]
+# The rule guards against positional-argument confusion; our wide signatures are
+# entirely keyword-only, where that confusion cannot arise.
+max-args = 8
+
 [tool.ruff.lint.isort]
 known-first-party = ["interview_agent", "tests"]
 

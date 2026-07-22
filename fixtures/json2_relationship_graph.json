@@ -36,7 +36,7 @@
       "id": "weekly_sales",
       "name": "Weekly Sales",
       "sheet": "sales",
-      "row_count": 60,
+      "row_count": 1100,
       "inferred_meaning": "One row for every product sold in one shop in one week.",
       "confidence": 0.88,
       "columns": [
@@ -128,7 +128,7 @@
       "basis": "confirmed_by_data",
       "evidence": {
         "summary": "Every shop code on the sales rows also appears in the shop list.",
-        "metrics": { "match_rate": 1.0, "matched_values": 60, "unmatched_values": 0 },
+        "metrics": { "match_rate": 1.0, "matched_values": 1100, "unmatched_values": 0 },
         "examples": []
       }
     },

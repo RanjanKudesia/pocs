@@ -267,6 +267,7 @@ def test_commit_can_remove_a_line(engine: CommitEngine) -> None:
         deltas=(NoteDelta(anchor=SUMMARY, before=before, after=None),),
         origin=ChangeOrigin.CHAT,
         actor="alex.manager",
+        confirmed_by_manager=True,
     )
 
     result = engine.commit(change)

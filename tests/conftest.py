@@ -7,13 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from interview_agent.adapters.data_fixture import FixtureDataSource
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
 from interview_agent.core.commit import CommitEngine
+from interview_agent.core.data_mapping import WorkbookData, build_workbook_data
 from interview_agent.core.graph_mapping import build_initial_state
+from interview_agent.core.validation.data import DataChecks
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.changes import NoteDelta
 from interview_agent.domain.notes import NoteState
 from interview_agent.domain.session import Session, SessionState
+from interview_agent.ports.data_source import RawData
 from interview_agent.ports.graph_source import RawGraph
 from interview_agent.session.registry import SessionRegistry
 from interview_agent.session.working_copy import WorkingCopy
@@ -66,6 +70,30 @@ def raw_graph(graph_source: FixtureGraphSource) -> RawGraph:
 def beverages_state(raw_graph: RawGraph) -> SessionState:
     """The session's starting understanding, mapped from the fixture."""
     return build_initial_state(FIXTURE_CATEGORY_ID, raw_graph)
+
+
+@pytest.fixture
+def data_source() -> FixtureDataSource:
+    """The static JSON 1 fixture, served through the port's adapter."""
+    return FixtureDataSource(FIXTURES_DIR / "json1_extraction.json")
+
+
+@pytest.fixture
+def raw_data(data_source: FixtureDataSource) -> RawData:
+    """JSON 1 exactly as upstream would hand it over."""
+    return data_source.load(FIXTURE_CATEGORY_ID)
+
+
+@pytest.fixture
+def workbook(data_source: FixtureDataSource) -> WorkbookData:
+    """The fixture workbook, mapped into its queryable form."""
+    return build_workbook_data(FIXTURE_CATEGORY_ID, data_source.load(FIXTURE_CATEGORY_ID))
+
+
+@pytest.fixture
+def checks(workbook: WorkbookData) -> DataChecks:
+    """Data checks bound to the fixture workbook."""
+    return DataChecks(workbook)
 
 
 @pytest.fixture

@@ -58,6 +58,28 @@ class Settings(BaseSettings):
         description="Per-call timeout for the LLM adapter, in seconds.",
     )
 
+    max_note_text_chars: int = Field(
+        default=600,
+        gt=0,
+        description="Longest a single line of the notes may be.",
+    )
+    validation_example_limit: int = Field(
+        default=5,
+        gt=0,
+        description="How many example values a piece of evidence may list.",
+    )
+    blast_radius_max_notes_removed: int = Field(
+        default=3,
+        ge=0,
+        description="Above this many removed lines, a change needs explicit confirmation.",
+    )
+    blast_radius_max_proportion: float = Field(
+        default=0.25,
+        gt=0.0,
+        le=1.0,
+        description="Above this share of the document removed, a change needs confirmation.",
+    )
+
     autosave_interval_s: int = Field(
         default=120,
         gt=0,

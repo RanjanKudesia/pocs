@@ -6,6 +6,10 @@ import uuid
 from dataclasses import dataclass
 
 from interview_agent.core.commit import CommitEngine
+from interview_agent.core.validation.blast_radius import (
+    DEFAULT_MAX_NOTES_REMOVED,
+    DEFAULT_MAX_PROPORTION,
+)
 from interview_agent.domain.session import Session, SessionState, SessionStatus
 from interview_agent.errors import SessionAlreadyActiveError, SessionNotFoundError
 from interview_agent.logging import get_logger
@@ -44,12 +48,20 @@ class SessionRegistry:
     """
 
     def __init__(
-        self, storage: StoragePort, clock: ClockPort, *, autosave_interval_s: float
+        self,
+        storage: StoragePort,
+        clock: ClockPort,
+        *,
+        autosave_interval_s: float,
+        max_notes_removed: int = DEFAULT_MAX_NOTES_REMOVED,
+        max_proportion_removed: float = DEFAULT_MAX_PROPORTION,
     ) -> None:
         """Bind the registry to the dependencies every session it creates will share."""
         self._storage = storage
         self._clock = clock
         self._autosave_interval_s = autosave_interval_s
+        self._max_notes_removed = max_notes_removed
+        self._max_proportion_removed = max_proportion_removed
         self._by_id: dict[str, ActiveSession] = {}
         self._by_category: dict[str, str] = {}
 
@@ -89,7 +101,12 @@ class SessionRegistry:
         working_copy = WorkingCopy(session, initial_state)
         active = ActiveSession(
             working_copy=working_copy,
-            engine=CommitEngine(working_copy, self._clock),
+            engine=CommitEngine(
+                working_copy,
+                self._clock,
+                max_notes_removed=self._max_notes_removed,
+                max_proportion_removed=self._max_proportion_removed,
+            ),
             autosave=AutosaveTask(
                 working_copy,
                 self._storage,

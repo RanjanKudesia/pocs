@@ -19,9 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 2 complete** — the commit engine (the single writer), the append-only change log,
-the working copy, autosave and the session registry, on top of Phase 1's domain model and
-deterministic renderer. No validation rules, no API, no LLM.
+**Phase 3 complete** — validation: format checks, data checks against the extracted
+workbook, and the blast-radius guard, wired into the commit engine. On top of Phase 1's
+domain model and renderer and Phase 2's commit engine and session handling. No API, no LLM.
 
 ## Requirements
 
@@ -95,6 +95,10 @@ in the codebase reads the environment.
 | `IA_CARD_TEMPLATE_PATH` | `fixtures/model_card.template.json` | Model card shape placeholder |
 | `IA_LLM_MODEL` | **required** | LiteLLM model identifier |
 | `IA_LLM_TIMEOUT_S` | `60` | Per-call LLM timeout, seconds |
+| `IA_MAX_NOTE_TEXT_CHARS` | `600` | Longest a single line of the notes may be |
+| `IA_VALIDATION_EXAMPLE_LIMIT` | `5` | How many example values a piece of evidence may list |
+| `IA_BLAST_RADIUS_MAX_NOTES_REMOVED` | `3` | Above this many removed lines, confirmation is required |
+| `IA_BLAST_RADIUS_MAX_PROPORTION` | `0.25` | Above this share of the document removed, confirmation is required |
 | `IA_AUTOSAVE_INTERVAL_S` | `120` | Autosave cadence for a dirty working copy, seconds |
 
 Provider credentials are read by LiteLLM from its own conventional variables (e.g.
@@ -111,7 +115,7 @@ interview_agent/
   domain/        pure model: anchors, notes, evidence, session state
   ports/         Protocols describing every I/O boundary
   adapters/      concrete implementations, injected at the edges
-  core/          the commit engine, graph mapping, the deterministic renderer
+  core/          the commit engine, the mappers, the renderer, validation/
   session/       the held working copy, autosave, the active-session registry
   dev/           developer tooling, never imported by the service
 fixtures/        static stand-ins for the upstream artifacts
@@ -156,6 +160,23 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## Validation reports; it never refuses
+
+A check returns one of three outcomes — `passed`, `failed_with_evidence`,
+`requires_confirmation` — and the commit engine decides what to do with it. A manager may
+always override a failure: the claim commits, and the evidence it contradicts is recorded on
+the change alongside the reason. The log therefore explains not just what was decided but
+what was decided *against*.
+
+Three families, all pure:
+
+- **format** — does the value fit the kind of line it is going on? Shape and type only.
+- **data** — does the workbook support the claim? Uniqueness, containment, blanks, columns.
+  Each result carries the counts *and* a sentence the manager can argue with: *"Three
+  shop_code values appear on two rows each in 'Shops': SH-014, SH-032, SH-088."*
+- **blast radius** — how much would this remove? Above the thresholds, or if it would leave a
+  section empty, the change needs an explicit yes before it can commit.
 
 ## The notes are generated, never written
 

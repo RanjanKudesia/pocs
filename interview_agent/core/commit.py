@@ -10,10 +10,17 @@ import uuid
 
 from pydantic import BaseModel, Field
 
+from interview_agent.core.validation import ValidationResult
+from interview_agent.core.validation.blast_radius import (
+    DEFAULT_MAX_NOTES_REMOVED,
+    DEFAULT_MAX_PROPORTION,
+    check_blast_radius,
+)
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.changes import Change, ChangeOrigin, NoteDelta, apply_change
+from interview_agent.domain.evidence import Evidence
 from interview_agent.domain.session import SessionState
-from interview_agent.errors import CommitError, UnscopedChangeError
+from interview_agent.errors import CommitError, ConfirmationRequiredError, UnscopedChangeError
 from interview_agent.logging import get_logger
 from interview_agent.ports.clock import ClockPort
 from interview_agent.session.working_copy import WorkingCopy
@@ -32,6 +39,29 @@ class ProposalResult(BaseModel, frozen=True):
     problems: tuple[str, ...] = Field(
         default=(),
         description="Why this cannot commit as it stands, in business language.",
+    )
+    blast_radius: ValidationResult | None = Field(
+        default=None,
+        description="What this would remove, and whether that needs confirming.",
+    )
+
+    @property
+    def requires_confirmation(self) -> bool:
+        """Whether a manager has to say yes before this can commit."""
+        return self.blast_radius is not None and self.blast_radius.requires_confirmation
+
+
+class Override(BaseModel, frozen=True):
+    """A manager's decision to commit against what the workbook says.
+
+    The reason and the contradicting evidence travel together, so an entry can
+    never record the claim without recording what it overrode.
+    """
+
+    reason: str = Field(description="Why the manager is right and the data misleading.")
+    evidence: Evidence | None = Field(
+        default=None,
+        description="What the check found, kept alongside the claim.",
     )
 
 
@@ -54,10 +84,19 @@ class CommitEngine:
     Holds a :class:`WorkingCopy` and is the only thing permitted to mutate it.
     """
 
-    def __init__(self, working_copy: WorkingCopy, clock: ClockPort) -> None:
+    def __init__(
+        self,
+        working_copy: WorkingCopy,
+        clock: ClockPort,
+        *,
+        max_notes_removed: int = DEFAULT_MAX_NOTES_REMOVED,
+        max_proportion_removed: float = DEFAULT_MAX_PROPORTION,
+    ) -> None:
         """Bind the engine to the working copy it alone may write to."""
         self._working_copy = working_copy
         self._clock = clock
+        self._max_notes_removed = max_notes_removed
+        self._max_proportion_removed = max_proportion_removed
 
     @property
     def state(self) -> SessionState:
@@ -74,8 +113,14 @@ class CommitEngine:
         origin: ChangeOrigin,
         actor: str,
         reason: str = "",
+        confirmed_by_manager: bool = False,
+        override: Override | None = None,
     ) -> Change:
-        """Build an unnumbered change, timestamped by the injected clock."""
+        """Build an unnumbered change, timestamped by the injected clock.
+
+        Pass ``override`` when a manager is committing against what the workbook
+        says: both the claim and the evidence it contradicts are kept on the entry.
+        """
         return Change(
             change_id=str(uuid.uuid4()),
             origin=origin,
@@ -84,23 +129,48 @@ class CommitEngine:
             anchors=anchors,
             deltas=deltas,
             reason=reason,
+            confirmed_by_manager=confirmed_by_manager,
+            override_reason=override.reason if override else None,
+            overridden_evidence=override.evidence if override else None,
         )
 
     # --- the three operations ---------------------------------------------------
 
     def propose(self, change: Change) -> ProposalResult:
-        """Check a change without applying it. Never mutates anything."""
+        """Check a change without applying it. Never mutates anything.
+
+        A change that only needs confirming is still ``accepted`` — validation
+        reports, it does not refuse. The confirmation gate is enforced at commit.
+        """
         problems = self._problems_with(change)
-        return ProposalResult(change=change, accepted=not problems, problems=tuple(problems))
+        radius = self._blast_radius(change)
+
+        return ProposalResult(
+            change=change,
+            accepted=not problems,
+            problems=tuple(problems),
+            blast_radius=radius,
+        )
+
+    def _blast_radius(self, change: Change) -> ValidationResult:
+        return check_blast_radius(
+            self._working_copy.state,
+            change,
+            max_notes_removed=self._max_notes_removed,
+            max_proportion=self._max_proportion_removed,
+        )
 
     def commit(self, change: Change) -> CommitResult:
         """Assign a sequence number, append to the log, apply to state.
 
         Raises:
             UnscopedChangeError: if the change would touch an anchor it did not name.
+            ConfirmationRequiredError: if it would remove more than the thresholds
+                allow and no manager has confirmed it.
             CommitError: if the change is malformed or already numbered.
         """
         self._reject_if_unusable(change)
+        self._reject_if_unconfirmed(change)
 
         numbered = change.model_copy(update={"seq": self._working_copy.log.next_seq()})
         before = self._working_copy.state
@@ -117,6 +187,7 @@ class CommitEngine:
             anchors=[str(anchor) for anchor in numbered.anchors],
             origin=str(numbered.origin),
             change_id=numbered.change_id,
+            overridden=numbered.override_reason is not None,
         )
         return CommitResult(change=numbered, state=after)
 
@@ -194,6 +265,17 @@ class CommitEngine:
         problems = self._problems_with(change)
         if problems:
             raise CommitError(problems[0], details={"problems": problems})
+
+    def _reject_if_unconfirmed(self, change: Change) -> None:
+        if change.confirmed_by_manager:
+            return
+
+        radius = self._blast_radius(change)
+        if radius.requires_confirmation:
+            raise ConfirmationRequiredError(
+                radius.message,
+                details={"evidence": radius.evidence.model_dump() if radius.evidence else {}},
+            )
 
     def _reject_if_it_reached_further(
         self,
