@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from enum import StrEnum
+
 from pydantic import BaseModel, Field
 
 from interview_agent.domain.anchors import Anchor
@@ -77,3 +80,30 @@ class SessionState(BaseModel, frozen=True):
     def has_anchor(self, anchor: Anchor) -> bool:
         """Whether anything is recorded at ``anchor``."""
         return self.note_for(anchor) is not None
+
+
+class SessionStatus(StrEnum):
+    """Where a session is in its one and only life.
+
+    Sessions are never resumed: a session runs once, and only finishing mints a
+    version of the model card.
+    """
+
+    ACTIVE = "active"
+    COMPLETE = "complete"
+    ABANDONED = "abandoned"
+
+
+class Session(BaseModel, frozen=True):
+    """The identity and lifecycle of one interview, separate from what it produced."""
+
+    session_id: str
+    category_id: str
+    actor: str = Field(description="The category manager, taken from upstream identity.")
+    status: SessionStatus = SessionStatus.ACTIVE
+    started_at: datetime
+    finished_at: datetime | None = None
+
+    def finished(self, *, at: datetime, status: SessionStatus) -> Session:
+        """Return a copy marked as no longer running."""
+        return self.model_copy(update={"status": status, "finished_at": at})

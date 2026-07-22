@@ -19,9 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 1 complete** — the domain model (anchors, notes, session state), the JSON 2 port and
-fixture adapter, the mapper that turns the upstream graph into notes, and the deterministic
-renderer. No mutation, no sessions, no API, no LLM.
+**Phase 2 complete** — the commit engine (the single writer), the append-only change log,
+the working copy, autosave and the session registry, on top of Phase 1's domain model and
+deterministic renderer. No validation rules, no API, no LLM.
 
 ## Requirements
 
@@ -111,7 +111,8 @@ interview_agent/
   domain/        pure model: anchors, notes, evidence, session state
   ports/         Protocols describing every I/O boundary
   adapters/      concrete implementations, injected at the edges
-  core/          graph mapping and the deterministic renderer
+  core/          the commit engine, graph mapping, the deterministic renderer
+  session/       the held working copy, autosave, the active-session registry
   dev/           developer tooling, never imported by the service
 fixtures/        static stand-ins for the upstream artifacts
 tests/
@@ -136,6 +137,25 @@ names one. Three forms:
 
 Segments are lowercase slugs; `rel` and `overall` are reserved. `Anchor.parse(str(a)) == a`
 for every anchor.
+
+## One writer, one log
+
+Every mutation — from chat, from a direct edit, from the agent — becomes a `Change` and
+passes through `CommitEngine`. Nothing else writes to session state. The engine assigns a
+strictly increasing sequence number, appends to the log, and applies the change.
+
+A change declares the anchors it may touch, and is refused if it reaches further. That is
+checked twice: before applying, comparing the declared scope against the deltas; and after,
+comparing the two states directly. The second check is what stops a change from cascading
+into neighbouring lines regardless of who wrote it — including the model.
+
+The log is the truth and state is a fold of it. `ChangeLog.fold(initial_state)` replays from
+scratch, and a hypothesis property test asserts it always equals the state built by applying
+changes one at a time. Undo appends an inverse entry; nothing is ever removed, so the log
+always explains the state.
+
+Saved documents store the starting state and the log rather than the current state — loading
+folds it back, so a document cannot disagree with its own history.
 
 ## The notes are generated, never written
 

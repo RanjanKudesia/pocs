@@ -8,9 +8,17 @@ from pathlib import Path
 import pytest
 
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
+from interview_agent.core.commit import CommitEngine
 from interview_agent.core.graph_mapping import build_initial_state
-from interview_agent.domain.session import SessionState
+from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.changes import NoteDelta
+from interview_agent.domain.notes import NoteState
+from interview_agent.domain.session import Session, SessionState
 from interview_agent.ports.graph_source import RawGraph
+from interview_agent.session.registry import SessionRegistry
+from interview_agent.session.working_copy import WorkingCopy
+from tests.fakes.fake_clock import FakeClock
+from tests.fakes.fake_storage import FakeStorage
 
 # Set before any test module imports `interview_agent.main`, which builds a module-level
 # app and therefore reads settings at import time. `.env` is deliberately ignored so a
@@ -58,3 +66,60 @@ def raw_graph(graph_source: FixtureGraphSource) -> RawGraph:
 def beverages_state(raw_graph: RawGraph) -> SessionState:
     """The session's starting understanding, mapped from the fixture."""
     return build_initial_state(FIXTURE_CATEGORY_ID, raw_graph)
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    """A clock the test drives; nothing in the suite waits on real time."""
+    return FakeClock()
+
+
+@pytest.fixture
+def storage() -> FakeStorage:
+    """In-memory storage that records what it was asked to do."""
+    return FakeStorage()
+
+
+@pytest.fixture
+def session(clock: FakeClock) -> Session:
+    """A session record for the fixture category."""
+    return Session(
+        session_id="sess-test",
+        category_id=FIXTURE_CATEGORY_ID,
+        actor="alex.manager",
+        started_at=clock.now(),
+    )
+
+
+@pytest.fixture
+def working_copy(session: Session, beverages_state: SessionState) -> WorkingCopy:
+    """A fresh working copy holding the fixture's starting understanding."""
+    return WorkingCopy(session, beverages_state)
+
+
+@pytest.fixture
+def engine(working_copy: WorkingCopy, clock: FakeClock) -> CommitEngine:
+    """The single writer, bound to the working copy."""
+    return CommitEngine(working_copy, clock)
+
+
+@pytest.fixture
+def registry(storage: FakeStorage, clock: FakeClock) -> SessionRegistry:
+    """A registry whose sessions autosave on a two-minute interval."""
+    return SessionRegistry(storage, clock, autosave_interval_s=120)
+
+
+def edit_text(state: SessionState, anchor: Anchor, text: str) -> NoteDelta:
+    """Build the delta that rewrites one line's text, leaving everything else alone."""
+    before = state.note_for(anchor)
+    assert before is not None, f"no note at {anchor}"
+
+    return NoteDelta(anchor=anchor, before=before, after=before.model_copy(update={"text": text}))
+
+
+def confirm(state: SessionState, anchor: Anchor) -> NoteDelta:
+    """Build the delta that marks one line confirmed."""
+    before = state.note_for(anchor)
+    assert before is not None, f"no note at {anchor}"
+
+    return NoteDelta(anchor=anchor, before=before, after=before.with_state(NoteState.CONFIRMED))

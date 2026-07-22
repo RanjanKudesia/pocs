@@ -84,7 +84,7 @@ ignore = [
 "interview_agent/logging.py" = ["A005"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["interview_agent"]
+known-first-party = ["interview_agent", "tests"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -105,6 +105,7 @@ ignore_missing_imports = true
 minversion = "8.0"
 addopts = "-q --strict-markers --strict-config -m 'not live_llm'"
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [

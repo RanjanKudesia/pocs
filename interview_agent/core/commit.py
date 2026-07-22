@@ -1,0 +1,231 @@
+"""The single writer. Every mutation of session state passes through here.
+
+Nothing else writes. The agent proposes, a manager edits, the system seeds — all of
+it arrives as a :class:`Change` and leaves with a sequence number, or is refused.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from pydantic import BaseModel, Field
+
+from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.changes import Change, ChangeOrigin, NoteDelta, apply_change
+from interview_agent.domain.session import SessionState
+from interview_agent.errors import CommitError, UnscopedChangeError
+from interview_agent.logging import get_logger
+from interview_agent.ports.clock import ClockPort
+from interview_agent.session.working_copy import WorkingCopy
+
+log = get_logger(__name__)
+
+
+class ProposalResult(BaseModel, frozen=True):
+    """The verdict on a change that has not been applied.
+
+    Validation never blocks a human decision — it reports, and the caller decides.
+    """
+
+    change: Change
+    accepted: bool
+    problems: tuple[str, ...] = Field(
+        default=(),
+        description="Why this cannot commit as it stands, in business language.",
+    )
+
+
+class CommitResult(BaseModel, frozen=True):
+    """What a commit produced: the numbered entry and the state that followed it."""
+
+    change: Change
+    state: SessionState
+
+    @property
+    def seq(self) -> int:
+        """The sequence number this commit was given."""
+        assert self.change.seq is not None  # noqa: S101 — guaranteed by CommitEngine.commit
+        return self.change.seq
+
+
+class CommitEngine:
+    """Assigns sequence numbers, enforces scope, appends to the log, applies to state.
+
+    Holds a :class:`WorkingCopy` and is the only thing permitted to mutate it.
+    """
+
+    def __init__(self, working_copy: WorkingCopy, clock: ClockPort) -> None:
+        """Bind the engine to the working copy it alone may write to."""
+        self._working_copy = working_copy
+        self._clock = clock
+
+    @property
+    def state(self) -> SessionState:
+        """The current state. Read-only; changes arrive through :meth:`commit`."""
+        return self._working_copy.state
+
+    # --- building changes -------------------------------------------------------
+
+    def draft(
+        self,
+        *,
+        anchors: tuple[Anchor, ...],
+        deltas: tuple[NoteDelta, ...],
+        origin: ChangeOrigin,
+        actor: str,
+        reason: str = "",
+    ) -> Change:
+        """Build an unnumbered change, timestamped by the injected clock."""
+        return Change(
+            change_id=str(uuid.uuid4()),
+            origin=origin,
+            actor=actor,
+            created_at=self._clock.now(),
+            anchors=anchors,
+            deltas=deltas,
+            reason=reason,
+        )
+
+    # --- the three operations ---------------------------------------------------
+
+    def propose(self, change: Change) -> ProposalResult:
+        """Check a change without applying it. Never mutates anything."""
+        problems = self._problems_with(change)
+        return ProposalResult(change=change, accepted=not problems, problems=tuple(problems))
+
+    def commit(self, change: Change) -> CommitResult:
+        """Assign a sequence number, append to the log, apply to state.
+
+        Raises:
+            UnscopedChangeError: if the change would touch an anchor it did not name.
+            CommitError: if the change is malformed or already numbered.
+        """
+        self._reject_if_unusable(change)
+
+        numbered = change.model_copy(update={"seq": self._working_copy.log.next_seq()})
+        before = self._working_copy.state
+        after = apply_change(before, numbered)
+
+        self._reject_if_it_reached_further(numbered, before, after)
+
+        self._working_copy.record(numbered, after)
+
+        log.info(
+            "commit.applied",
+            session_id=self._working_copy.session.session_id,
+            seq=numbered.seq,
+            anchors=[str(anchor) for anchor in numbered.anchors],
+            origin=str(numbered.origin),
+            change_id=numbered.change_id,
+        )
+        return CommitResult(change=numbered, state=after)
+
+    def undo(self, change_id: str, *, actor: str) -> CommitResult:
+        """Append the inverse of an earlier change. Nothing is removed from the log.
+
+        Raises:
+            CommitError: if no committed change carries that id.
+        """
+        original = self._working_copy.log.find(change_id)
+        if original is None:
+            raise CommitError(
+                "That change is not in this session's history.",
+                details={"change_id": change_id},
+            )
+
+        inverse = original.inverse(
+            change_id=str(uuid.uuid4()),
+            actor=actor,
+            created_at=self._clock.now(),
+        )
+        return self.commit(inverse)
+
+    # --- the rules --------------------------------------------------------------
+
+    def _problems_with(self, change: Change) -> list[str]:
+        problems: list[str] = []
+
+        if not change.deltas:
+            problems.append("This change would not alter anything.")
+        if all(delta.is_noop() for delta in change.deltas) and change.deltas:
+            problems.append("This change would leave every line exactly as it is.")
+        if any(delta.before is None and delta.after is None for delta in change.deltas):
+            problems.append("A change must say what a line should become, or that it goes.")
+
+        undeclared = change.undeclared_anchors()
+        if undeclared:
+            problems.append(
+                "This change reaches lines it did not name: "
+                + ", ".join(sorted(str(anchor) for anchor in undeclared))
+                + "."
+            )
+
+        mismatched = [
+            str(delta.anchor)
+            for delta in change.deltas
+            if delta.after is not None and delta.after.anchor != delta.anchor
+        ]
+        if mismatched:
+            problems.append(
+                "A line's content must belong to the line it replaces: "
+                + ", ".join(sorted(mismatched))
+                + "."
+            )
+
+        return problems
+
+    def _reject_if_unusable(self, change: Change) -> None:
+        if change.seq is not None:
+            raise CommitError(
+                "That change has already been committed.",
+                details={"change_id": change.change_id, "seq": change.seq},
+            )
+
+        undeclared = change.undeclared_anchors()
+        if undeclared:
+            raise UnscopedChangeError(
+                "A change may only alter the lines it names.",
+                details={
+                    "declared": sorted(str(anchor) for anchor in change.anchors),
+                    "undeclared": sorted(str(anchor) for anchor in undeclared),
+                },
+            )
+
+        problems = self._problems_with(change)
+        if problems:
+            raise CommitError(problems[0], details={"problems": problems})
+
+    def _reject_if_it_reached_further(
+        self,
+        change: Change,
+        before: SessionState,
+        after: SessionState,
+    ) -> None:
+        """Compare the two states directly, rather than trusting the deltas.
+
+        The declared scope is checked before applying; this checks the result. It is
+        what stops a change from cascading into neighbouring lines, whoever wrote it.
+        """
+        declared = frozenset(change.anchors)
+        moved = _differing_anchors(before, after) - declared
+
+        if moved:
+            raise UnscopedChangeError(
+                "Applying that change would alter lines it did not name.",
+                details={
+                    "declared": sorted(str(anchor) for anchor in declared),
+                    "also_changed": sorted(str(anchor) for anchor in moved),
+                },
+            )
+
+
+def _differing_anchors(before: SessionState, after: SessionState) -> frozenset[Anchor]:
+    """Every anchor whose note is not identical in both states."""
+    before_notes = {note.anchor: note for note in before.notes}
+    after_notes = {note.anchor: note for note in after.notes}
+
+    return frozenset(
+        anchor
+        for anchor in before_notes.keys() | after_notes.keys()
+        if before_notes.get(anchor) != after_notes.get(anchor)
+    )

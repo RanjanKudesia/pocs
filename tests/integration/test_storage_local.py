@@ -1,0 +1,139 @@
+"""The filesystem storage adapter, and the contract every adapter must satisfy."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from interview_agent.adapters.storage_local import LocalStorage
+from interview_agent.errors import StorageError
+from interview_agent.ports.storage import StoragePort
+from tests.fakes.fake_storage import FakeStorage
+
+DOCUMENT: dict[str, Any] = {
+    "session": {"session_id": "sess-1"},
+    "changes": [{"seq": 1, "anchors": ["weekly_sales.meaning"]}],
+}
+
+
+@pytest.fixture(params=["local", "fake"])
+def adapter(request: pytest.FixtureRequest, tmp_path: Path) -> StoragePort:
+    """The contract suite runs against every adapter, so none can drift."""
+    if request.param == "local":
+        return LocalStorage(tmp_path / "store")
+    return FakeStorage()
+
+
+# --- the shared contract --------------------------------------------------------
+
+
+def test_adapter_satisfies_the_port(adapter: StoragePort) -> None:
+    assert isinstance(adapter, StoragePort)
+
+
+async def test_storage_port_contract_save_then_load(adapter: StoragePort) -> None:
+    await adapter.save("sessions/sess-1", DOCUMENT)
+
+    assert await adapter.load("sessions/sess-1") == DOCUMENT
+
+
+async def test_storage_port_contract_exists(adapter: StoragePort) -> None:
+    assert await adapter.exists("sessions/sess-1") is False
+
+    await adapter.save("sessions/sess-1", DOCUMENT)
+
+    assert await adapter.exists("sessions/sess-1") is True
+
+
+async def test_storage_port_contract_save_replaces(adapter: StoragePort) -> None:
+    await adapter.save("sessions/sess-1", DOCUMENT)
+
+    await adapter.save("sessions/sess-1", {"session": {"session_id": "sess-1"}, "changes": []})
+
+    assert await adapter.load("sessions/sess-1") == {
+        "session": {"session_id": "sess-1"},
+        "changes": [],
+    }
+
+
+async def test_storage_port_contract_load_missing_raises(adapter: StoragePort) -> None:
+    with pytest.raises(StorageError):
+        await adapter.load("sessions/never-written")
+
+
+async def test_storage_port_contract_keys_are_independent(adapter: StoragePort) -> None:
+    await adapter.save("sessions/a", {"which": "a"})
+    await adapter.save("sessions/b", {"which": "b"})
+
+    assert await adapter.load("sessions/a") == {"which": "a"}
+    assert await adapter.load("sessions/b") == {"which": "b"}
+
+
+async def test_storage_port_contract_stored_document_is_a_copy(adapter: StoragePort) -> None:
+    mutable: dict[str, Any] = {"notes": ["first"]}
+    await adapter.save("sessions/sess-1", mutable)
+
+    mutable["notes"].append("second")
+
+    stored = await adapter.load("sessions/sess-1")
+    assert stored["notes"] == ["first"]
+
+
+# --- specific to the filesystem adapter -----------------------------------------
+
+
+async def test_local_storage_creates_its_root_on_first_write(tmp_path: Path) -> None:
+    root = tmp_path / "not-yet-there"
+    storage = LocalStorage(root)
+
+    await storage.save("sessions/sess-1", DOCUMENT)
+
+    assert (root / "sessions" / "sess-1.json").is_file()
+
+
+async def test_local_storage_leaves_no_temporary_file_behind(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+
+    await storage.save("sessions/sess-1", DOCUMENT)
+
+    assert list(tmp_path.rglob("*.tmp")) == []  # noqa: ASYNC240 — inspecting a test directory
+
+
+async def test_local_storage_rejects_a_key_that_escapes_the_root(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+
+    with pytest.raises(StorageError):
+        await storage.save("../outside", DOCUMENT)
+
+
+@pytest.mark.parametrize("key", ["", "/absolute"])
+async def test_local_storage_rejects_an_unaddressable_key(tmp_path: Path, key: str) -> None:
+    storage = LocalStorage(tmp_path)
+
+    with pytest.raises(StorageError):
+        await storage.exists(key)
+
+
+async def test_local_storage_rejects_a_document_it_cannot_serialise(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+
+    with pytest.raises(StorageError):
+        await storage.save("sessions/sess-1", {"when": object()})
+
+
+async def test_local_storage_rejects_a_file_that_is_not_json(tmp_path: Path) -> None:
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "sess-1.json").write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(StorageError):
+        await LocalStorage(tmp_path).load("sessions/sess-1")
+
+
+async def test_local_storage_rejects_a_document_that_is_not_an_object(tmp_path: Path) -> None:
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "sess-1.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+    with pytest.raises(StorageError):
+        await LocalStorage(tmp_path).load("sessions/sess-1")

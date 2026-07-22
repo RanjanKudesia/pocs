@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from interview_agent import __version__
 from interview_agent.errors import InterviewAgentError
 from interview_agent.logging import configure_logging, get_logger
-from interview_agent.settings import Settings, get_settings
+from interview_agent.settings import Settings, check_environment, get_settings
 
 log = get_logger(__name__)
 
@@ -32,6 +32,7 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         configure_logging(level=settings.log_level, json_output=settings.environment != "dev")
+        check_environment()
         log.info("service.startup", version=__version__, environment=settings.environment)
         yield
         log.info("service.shutdown", version=__version__)

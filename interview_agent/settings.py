@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from interview_agent.errors import ConfigurationError
 
 Environment = Literal["dev", "test", "prod"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -65,3 +69,33 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return the process-wide settings, constructed once."""
     return Settings()
+
+
+def unknown_settings_variables(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Return every ``IA_`` variable that does not correspond to a setting.
+
+    pydantic-settings ignores prefixed variables it does not recognise, so a typo
+    like ``IA_LOG_LEVELL`` would otherwise be silently discarded. The startup
+    check calls this and refuses to run rather than serve with a setting that the
+    operator believes is applied.
+    """
+    known = {f"IA_{name.upper()}" for name in Settings.model_fields}
+    present = environ if environ is not None else os.environ
+
+    return tuple(sorted(key for key in present if key.startswith("IA_") and key not in known))
+
+
+def check_environment(environ: Mapping[str, str] | None = None) -> None:
+    """Fail loudly on a misspelt setting.
+
+    Raises:
+        ConfigurationError: if any ``IA_`` variable does not name a setting.
+    """
+    unknown = unknown_settings_variables(environ)
+    if unknown:
+        raise ConfigurationError(
+            "These environment variables look like settings but are not: "
+            + ", ".join(unknown)
+            + ".",
+            details={"unknown": list(unknown)},
+        )

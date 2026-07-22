@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from interview_agent.settings import Settings, get_settings
+from interview_agent.errors import ConfigurationError
+from interview_agent.settings import (
+    Settings,
+    check_environment,
+    get_settings,
+    unknown_settings_variables,
+)
 
 
 def test_settings_loads_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,3 +87,20 @@ def test_settings_rejects_non_positive_autosave_interval(
 
 def test_get_settings_is_cached() -> None:
     assert get_settings() is get_settings()
+
+
+@pytest.mark.usefixtures("clean_env")
+def test_check_environment_accepts_only_known_variables() -> None:
+    check_environment({"IA_LLM_MODEL": "test/fake-model", "PATH": "/usr/bin"})
+
+
+def test_unknown_settings_variables_spots_a_typo() -> None:
+    assert unknown_settings_variables({"IA_LOG_LEVELL": "DEBUG"}) == ("IA_LOG_LEVELL",)
+
+
+def test_check_environment_refuses_a_misspelt_setting() -> None:
+    with pytest.raises(ConfigurationError) as excinfo:
+        check_environment({"IA_LLM_MODLE": "test/fake-model"})
+
+    assert "IA_LLM_MODLE" in str(excinfo.value)
+    assert excinfo.value.details["unknown"] == ["IA_LLM_MODLE"]
