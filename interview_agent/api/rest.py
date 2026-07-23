@@ -18,11 +18,14 @@ from interview_agent.api.schemas import (
     QuestionResponse,
     SavedResponse,
     SessionResponse,
+    TranscriptResponse,
+    UtteranceResponse,
 )
 from interview_agent.core.coverage_policy import CoverageCounts, coverage, next_question
 from interview_agent.core.renderer import render
 from interview_agent.domain.changes import Change
 from interview_agent.domain.questions import Question
+from interview_agent.domain.transcript import Utterance
 from interview_agent.errors import SessionNotFinishableError
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -84,6 +87,38 @@ async def get_changes(session_id: str, runtime: RuntimeDep) -> ChangeLogResponse
     )
 
 
+@router.get(
+    "/{session_id}/transcript",
+    summary="Read the conversation",
+    responses={404: {"description": "No session with that id is running."}},
+)
+async def get_transcript(session_id: str, runtime: RuntimeDep) -> TranscriptResponse:
+    """Everything said, oldest first, joined to the changes it produced."""
+    copy = runtime.get(session_id).active.working_copy
+
+    return TranscriptResponse(
+        seq=copy.log.last_seq,
+        utterances=tuple(_utterance(said) for said in copy.transcript.entries),
+    )
+
+
+@router.post(
+    "/{session_id}/resume",
+    summary="Resume a saved session",
+    responses={
+        404: {"description": "There is no saved session with that id."},
+        409: {"description": "It, or its category, is already open."},
+    },
+)
+async def resume_session(session_id: str, runtime: RuntimeDep) -> CreateSessionResponse:
+    """Put a saved session back on the air, with its notes and its conversation."""
+    session = await runtime.resume(session_id)
+
+    return CreateSessionResponse(
+        session=_session(session), document=render(session.active.working_copy.state)
+    )
+
+
 @router.post(
     "/{session_id}/save",
     summary="Save progress",
@@ -137,7 +172,11 @@ async def get_card(session_id: str, runtime: RuntimeDep) -> CardResponse:
     card = runtime.get(session_id).card
 
     return CardResponse(
-        status=card.status, version=card.version, location=card.location, error=card.error
+        status=card.status,
+        version=card.version,
+        location=card.location,
+        patch_location=card.patch_location,
+        error=card.error,
     )
 
 
@@ -190,6 +229,20 @@ def _question(question: Question) -> QuestionResponse:
         prompt_seed=question.prompt_seed,
         priority=question.priority,
         blocking=question.blocking,
+    )
+
+
+def _utterance(said: Utterance) -> UtteranceResponse:
+    return UtteranceResponse(
+        utterance_id=said.utterance_id,
+        turn_id=said.turn_id,
+        speaker=str(said.speaker),
+        kind=str(said.kind),
+        text=said.text,
+        at=said.at,
+        anchor=str(said.anchor) if said.anchor else None,
+        seq=said.seq,
+        change_id=said.change_id,
     )
 
 

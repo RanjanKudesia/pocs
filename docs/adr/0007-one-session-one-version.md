@@ -14,16 +14,25 @@ Half of one, picked up a fortnight later, is neither the old position nor a new 
 document in place. Only finishing mints a card version, incrementing from the highest
 already stored. Finishing twice returns the same version.
 
+**Amended.** A session may now be *resumed* — `POST /sessions/{id}/resume` reads the
+saved document back, folds its log into state and puts it on the air with its
+conversation intact. This does not weaken the rule: it is still one session, still one
+version, and the one-per-category check still applies to a resumed session. What it
+removes is the accident of losing an hour's work to a deploy or a dropped laptop.
+
+Starting a *second* session for a category remains an error. Resuming is picking the
+same sitting back up, not starting another.
+
 ## Consequences
 
 Version numbers mean something: each is one sitting with one person. Autosave protects
 against a crash losing the last two minutes, not against abandoning a session and
 returning to it.
 
-The registry is in-memory, so a process restart frees every category and orphans the
-autosaved document. That is consistent with never resuming, but it means the guarantee
-is per-process rather than durable — worth knowing before running more than one
-instance.
+The registry is in-memory, so a process restart frees every category. The document is no
+longer orphaned — it can be resumed — but the one-per-category guarantee is still
+per-process. Two instances behind a load balancer could each open the same category.
+That needs a shared lock before this runs anywhere but on one node.
 
 ## How it is held
 

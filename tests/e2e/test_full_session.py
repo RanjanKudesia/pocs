@@ -167,7 +167,7 @@ def test_full_session_happy_path(
     assert client.get(f"/sessions/{session_id}/document").json()["seq"] == 0
 
     with client.websocket_connect(f"/ws/sessions/{session_id}") as socket:
-        _frames(socket, 2)
+        _frames(socket, 3)
 
         _answer_three_questions(socket, llm)
         _edit_a_line_directly(socket)

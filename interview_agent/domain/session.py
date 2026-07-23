@@ -93,6 +93,10 @@ class SessionState(BaseModel, frozen=True):
         """Every anchor currently carrying a note, in note order."""
         return tuple(note.anchor for note in self.notes)
 
+    def note_for_str(self, anchor: str) -> Note | None:
+        """Return the note at an anchor given as text, for callers holding wire values."""
+        return self.note_for(Anchor.parse(anchor))
+
     def has_anchor(self, anchor: Anchor) -> bool:
         """Whether anything is recorded at ``anchor``."""
         return self.note_for(anchor) is not None

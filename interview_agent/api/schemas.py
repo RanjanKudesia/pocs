@@ -101,6 +101,27 @@ class ChangeLogResponse(BaseModel):
     changes: tuple[ChangeResponse, ...]
 
 
+class UtteranceResponse(BaseModel):
+    """One thing said, as the frontend replays it."""
+
+    utterance_id: str
+    turn_id: str
+    speaker: str
+    kind: str
+    text: str
+    at: datetime
+    anchor: str | None = None
+    seq: int | None = None
+    change_id: str | None = None
+
+
+class TranscriptResponse(BaseModel):
+    """Everything said in one session, oldest first."""
+
+    seq: int
+    utterances: tuple[UtteranceResponse, ...] = ()
+
+
 class SavedResponse(BaseModel):
     """When the working copy was last written."""
 
@@ -114,6 +135,10 @@ class CardResponse(BaseModel):
     status: CardStatus
     version: int | None = None
     location: str | None = None
+    patch_location: str | None = Field(
+        default=None,
+        description="Where the corrections to the upstream graph were written.",
+    )
     error: str | None = None
 
 
@@ -176,6 +201,18 @@ class ClientUndo(BaseModel):
     change_id: str
 
 
+class ClientDefer(BaseModel):
+    """Set a question aside, with the reason it is being set aside."""
+
+    type: Literal["defer"]
+    client_ref: str
+    question_id: str
+    reason: str = Field(
+        min_length=1,
+        description="Why it is being left. The card carries this, so the gap is explained.",
+    )
+
+
 class ClientPing(BaseModel):
     """Keep the socket alive."""
 
@@ -184,7 +221,7 @@ class ClientPing(BaseModel):
 
 
 ClientEnvelope = Annotated[
-    ClientMessage | ClientEdit | ClientConfirm | ClientUndo | ClientPing,
+    ClientMessage | ClientEdit | ClientConfirm | ClientUndo | ClientDefer | ClientPing,
     Field(discriminator="type"),
 ]
 
@@ -261,6 +298,13 @@ class ServerSaved(BaseModel):
     type: Literal["saved"] = "saved"
     at: datetime
     seq: int
+
+
+class ServerTranscript(BaseModel):
+    """Everything said so far. Sent on connect, so a resumed session reads back."""
+
+    type: Literal["transcript"] = "transcript"
+    utterances: tuple[dict[str, Any], ...] = ()
 
 
 class ServerPong(BaseModel):

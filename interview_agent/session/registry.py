@@ -113,7 +113,52 @@ class SessionRegistry:
             update={"questions": seed_questions(initial_state, checks)}
         )
         working_copy = WorkingCopy(session, seeded)
-        active = ActiveSession(
+        active = self._build(working_copy)
+
+        self._by_id[session.session_id] = active
+        self._by_category[category_id] = session.session_id
+
+        log.info(
+            "session.created",
+            session_id=session.session_id,
+            category_id=category_id,
+            notes=len(seeded.notes),
+            questions=len(seeded.questions),
+        )
+        return active
+
+    def adopt(self, working_copy: WorkingCopy) -> ActiveSession:
+        """Take a working copy read back from storage and put it back on the air.
+
+        The one-per-category rule still holds: a category with a session already open
+        cannot have a second, even a resumed one.
+        """
+        category_id = working_copy.session.category_id
+
+        if category_id in self._by_category:
+            raise SessionAlreadyActiveError(
+                f"'{category_id}' already has a session open.",
+                details={
+                    "category_id": category_id,
+                    "session_id": self._by_category[category_id],
+                },
+            )
+
+        active = self._build(working_copy)
+        self._by_id[working_copy.session.session_id] = active
+        self._by_category[category_id] = working_copy.session.session_id
+
+        log.info(
+            "session.resumed",
+            session_id=working_copy.session.session_id,
+            category_id=category_id,
+            changes=len(working_copy.log),
+            said=len(working_copy.transcript),
+        )
+        return active
+
+    def _build(self, working_copy: WorkingCopy) -> ActiveSession:
+        return ActiveSession(
             working_copy=working_copy,
             engine=CommitEngine(
                 working_copy,
@@ -128,18 +173,6 @@ class SessionRegistry:
                 interval_s=self._autosave_interval_s,
             ),
         )
-
-        self._by_id[session.session_id] = active
-        self._by_category[category_id] = session.session_id
-
-        log.info(
-            "session.created",
-            session_id=session.session_id,
-            category_id=category_id,
-            notes=len(seeded.notes),
-            questions=len(seeded.questions),
-        )
-        return active
 
     def get(self, session_id: str) -> ActiveSession:
         """Return a running session.

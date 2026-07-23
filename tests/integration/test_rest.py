@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 from interview_agent.api.runtime import CardStatus, Runtime
 from interview_agent.core.coverage_policy import mark_answered, next_question
 from interview_agent.core.renderer import render
-from interview_agent.domain.changes import ChangeOrigin
+from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.changes import ChangeOrigin, NoteDelta
 from interview_agent.domain.session import SessionStatus
 from tests.fakes.fake_storage import FakeStorage
 
@@ -323,3 +324,43 @@ def test_the_card_carries_uncertainty_through(
     unsettled = [entry for entry in card["meanings"] if not entry["settled"]]
     assert unsettled, "nothing was confirmed, so nothing is marked settled"
     assert {entry["state"] for entry in unsettled} <= {"unsure", "open", "set_aside"}
+
+
+def test_finishing_writes_the_corrections_back_for_the_graph(
+    client: TestClient, api_runtime: Runtime, storage: FakeStorage
+) -> None:
+    """The card tells the answering agent what things mean; the patch tells upstream."""
+    session_id = _start(client)["session"]["session_id"]
+    session = api_runtime.get(session_id)
+    anchor = Anchor.parse("weekly_sales.meaning")
+    engine = session.active.engine
+    before = session.active.working_copy.state.note_for(anchor)
+    assert before is not None
+
+    engine.commit(
+        engine.draft(
+            anchors=(anchor,),
+            deltas=(
+                NoteDelta(
+                    anchor=anchor,
+                    before=before,
+                    after=before.model_copy(
+                        update={"text": "One row per product, per shop, per week."}
+                    ),
+                ),
+            ),
+            origin=ChangeOrigin.CHAT,
+            actor="alex.manager",
+        )
+    )
+    _settle_everything(api_runtime, session_id)
+    client.post(f"/sessions/{session_id}/finish")
+
+    card = _await_card(client, session_id, wanted=CardStatus.READY)
+    assert card["patch_location"] == f"patches/beverages/{session_id}"
+
+    patch = storage.documents[str(card["patch_location"])]
+    entry = next(e for e in patch["entries"] if e["anchor"] == "weekly_sales.meaning")
+    assert entry["upstream_path"] == "tables[weekly_sales].inferred_meaning"
+    assert entry["inferred"] == before.text
+    assert entry["agreed"] == "One row per product, per shop, per week."

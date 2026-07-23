@@ -84,6 +84,10 @@ class Change(BaseModel, frozen=True):
     deltas: tuple[NoteDelta, ...] = ()
     question_deltas: tuple[QuestionDelta, ...] = ()
     reason: str = ""
+    turn_id: str | None = Field(
+        default=None,
+        description="The exchange this came out of, joining it to the transcript.",
+    )
     seq: int | None = Field(default=None, ge=1, description="Assigned at commit, never reused.")
     inverse_of: str | None = Field(
         default=None,

@@ -14,6 +14,7 @@ from interview_agent.adapters.card_fixture import StorageCardSink
 from interview_agent.adapters.clock_system import SystemClock
 from interview_agent.adapters.data_fixture import FixtureDataSource
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
+from interview_agent.adapters.graph_patch_fixture import StorageGraphPatchSink
 from interview_agent.adapters.llm_litellm import LiteLLMClient
 from interview_agent.adapters.storage_local import LocalStorage
 from interview_agent.api.runtime import Runtime
@@ -42,6 +43,7 @@ def build_runtime(settings: Settings) -> Runtime:
         data_source=FixtureDataSource(settings.json1_path),
         storage=storage,
         card_sink=StorageCardSink(storage),
+        patch_sink=StorageGraphPatchSink(storage),
         llm=LiteLLMClient(
             clock,
             model=settings.llm_model,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.anchors import Anchor, AnchorScope
 from interview_agent.domain.evidence import Evidence
 from interview_agent.domain.notes import Note, NoteKind, NoteState, Provenance
 from interview_agent.domain.session import (
@@ -248,3 +248,26 @@ def _map_evidence(raw: _RawEvidence | None) -> Evidence | None:
         examples=raw.examples,
         omitted_example_count=omitted,
     )
+
+
+# --- mapping back ----------------------------------------------------------------
+#
+# The other direction: where in the upstream graph a line of our notes came from. This
+# lives here for the same reason the forward mapping does — it is the only knowledge of
+# JSON 2's shape, and it belongs in one file.
+
+UPSTREAM_PATHS: dict[tuple[AnchorScope, str], str] = {
+    (AnchorScope.OVERALL, PURPOSE_FACET): "workbook.inferred_purpose",
+    (AnchorScope.TABLE, MEANING_FACET): "tables[{target}].inferred_meaning",
+    (AnchorScope.RELATIONSHIP, STATUS_FACET): "relationships[{target}].inferred_meaning",
+}
+
+
+def upstream_path(anchor: Anchor) -> str | None:
+    """Where in the upstream graph this line came from, or None if it is ours alone.
+
+    A line the manager added during the session has no upstream origin, and saying so
+    is more useful than inventing a path for it.
+    """
+    template = UPSTREAM_PATHS.get((anchor.scope, anchor.facet))
+    return template.format(target=anchor.target) if template else None

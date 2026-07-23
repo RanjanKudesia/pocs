@@ -31,8 +31,9 @@ def _start(client: TestClient) -> str:
 
 
 def _drain_opening(socket: Any) -> None:
-    socket.receive_json()
-    socket.receive_json()
+    """The document, the transcript and the coverage a fresh connection receives."""
+    for _ in range(3):
+        socket.receive_json()
 
 
 # --- payload size ----------------------------------------------------------------

@@ -18,6 +18,7 @@ from interview_agent.agent.state import DirectEdit, TurnState
 from interview_agent.api.runtime import Runtime, SessionRuntime
 from interview_agent.api.schemas import (
     ClientConfirm,
+    ClientDefer,
     ClientEdit,
     ClientFrame,
     ClientMessage,
@@ -33,14 +34,18 @@ from interview_agent.api.schemas import (
     ServerError,
     ServerPong,
     ServerProposal,
+    ServerTranscript,
 )
-from interview_agent.core.coverage_policy import coverage, next_question
+from interview_agent.core.coverage_policy import coverage, mark_deferred, next_question
 from interview_agent.core.renderer import NoteBlock, render
 from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.changes import ChangeOrigin
 from interview_agent.domain.session import SessionState
+from interview_agent.domain.transcript import Speaker, Utterance, UtteranceKind
 from interview_agent.errors import (
     ConnectionAlreadyOpenError,
     InterviewAgentError,
+    InvalidAnchorError,
     MessageTooLargeError,
     ProtocolError,
     RateLimitedError,
@@ -144,6 +149,14 @@ class SessionChannel:
     async def run(self) -> None:
         """Send the document, then answer whatever arrives until the socket closes."""
         await self._send(ServerDocument(seq=self._seq(), document=render(self._state())))
+        await self._send(
+            ServerTranscript(
+                utterances=tuple(
+                    said.model_dump(mode="json")
+                    for said in self._session.active.working_copy.transcript.entries
+                )
+            )
+        )
         await self._send_coverage()
 
         while True:
@@ -217,7 +230,7 @@ class SessionChannel:
             self._in_flight -= 1
 
     async def _dispatch(
-        self, frame: ClientMessage | ClientEdit | ClientConfirm | ClientUndo
+        self, frame: ClientMessage | ClientEdit | ClientConfirm | ClientUndo | ClientDefer
     ) -> None:
         if isinstance(frame, ClientMessage):
             await self._on_message(frame)
@@ -225,6 +238,8 @@ class SessionChannel:
             await self._on_edit(frame)
         elif isinstance(frame, ClientConfirm):
             await self._on_confirm(frame)
+        elif isinstance(frame, ClientDefer):
+            await self._on_defer(frame)
         else:
             await self._on_undo(frame)
 
@@ -232,6 +247,7 @@ class SessionChannel:
 
     async def _on_message(self, frame: ClientMessage) -> None:
         thread = self._thread_for(frame.client_ref)
+        self._say(Speaker.MANAGER, UtteranceKind.MESSAGE, frame.text, turn_id=frame.client_ref)
         turn = self._turn(frame.client_ref, message=frame.text)
 
         result = await self._runtime.run_turn(self._session.session_id, turn, thread)
@@ -242,6 +258,13 @@ class SessionChannel:
         turn = self._turn(
             frame.client_ref,
             edit=DirectEdit(anchor=Anchor.parse(frame.anchor), text=frame.value, state=frame.state),
+        )
+        self._say(
+            Speaker.MANAGER,
+            UtteranceKind.DECISION,
+            frame.value or f"marked {frame.anchor} as {frame.state}",
+            turn_id=frame.client_ref,
+            anchor=Anchor.parse(frame.anchor),
         )
 
         result = await self._runtime.run_turn(self._session.session_id, turn, thread)
@@ -262,6 +285,41 @@ class SessionChannel:
         )
         self._threads.pop(frame.proposal_id, None)
         await self._report(frame.client_ref, result, thread)
+
+    async def _on_defer(self, frame: ClientDefer) -> None:
+        state = self._state()
+        question = state.question(frame.question_id)
+        if question is None:
+            raise ProtocolError(
+                "That question is not on this session's agenda.",
+                details={"question_id": frame.question_id},
+            )
+
+        engine = self._session.active.engine
+        result = engine.commit(
+            engine.draft(
+                anchors=(question.anchor,),
+                question_deltas=(mark_deferred(state, frame.question_id, frame.reason),),
+                origin=ChangeOrigin.CHAT,
+                actor=self._session.active.session.actor,
+                reason=f"Set aside: {frame.reason}",
+                turn_id=frame.client_ref,
+            )
+        )
+        self._say(
+            Speaker.MANAGER,
+            UtteranceKind.DECISION,
+            f"Set aside — {frame.reason}",
+            turn_id=frame.client_ref,
+            anchor=question.anchor,
+            seq=result.seq,
+            change_id=result.change.change_id,
+        )
+
+        await self._send(
+            ServerChat(text="Set aside. It will be marked on the card.", focus_anchor=None)
+        )
+        await self._send_coverage()
 
     async def _on_undo(self, frame: ClientUndo) -> None:
         before = self._state()
@@ -290,12 +348,43 @@ class SessionChannel:
 
         chat = result.get("chat")
         if chat:
+            self._say(
+                Speaker.AGENT,
+                UtteranceKind.LOOKUP_ANSWER if result.get("lookup") else UtteranceKind.ANSWER,
+                chat,
+                turn_id=client_ref,
+                anchor=_parsed(result.get("focus_anchor")),
+                seq=seq,
+            )
             await self._send(ServerChat(text=chat, focus_anchor=result.get("focus_anchor")))
 
         await self._send_coverage()
+        await self._send_next_question(client_ref, result)
+
+    async def _send_next_question(self, client_ref: str, result: TurnState) -> None:
+        """Record the question the policy chose, so the transcript reads as a conversation."""
+        question_id = result.get("next_question_id")
+        if not question_id:
+            return
+
+        question = self._state().question(question_id)
+        if question is not None:
+            self._say(
+                Speaker.AGENT,
+                UtteranceKind.QUESTION,
+                question.prompt_seed,
+                turn_id=client_ref,
+                anchor=question.anchor,
+            )
 
     async def _send_proposal(self, client_ref: str, pending: object, thread: str) -> None:
         payload = _interrupt_value(pending)
+        self._say(
+            Speaker.AGENT,
+            UtteranceKind.PROPOSAL,
+            str(payload.get("summary", "")),
+            turn_id=client_ref,
+        )
         proposal_id = str(payload.get("proposal_id", uuid.uuid4()))
         self._threads[proposal_id] = thread
 
@@ -387,6 +476,32 @@ class SessionChannel:
         turn.update(fields)  # type: ignore[typeddict-item]  # keys are the caller's own
         return turn
 
+    def _say(
+        self,
+        speaker: Speaker,
+        kind: UtteranceKind,
+        text: str,
+        *,
+        turn_id: str,
+        anchor: Anchor | None = None,
+        seq: int | None = None,
+        change_id: str | None = None,
+    ) -> None:
+        """Record one contribution, so the conversation survives with its decisions."""
+        self._session.active.working_copy.say(
+            Utterance(
+                utterance_id=str(uuid.uuid4()),
+                turn_id=turn_id,
+                speaker=speaker,
+                kind=kind,
+                text=text,
+                at=self._runtime.clock.now(),
+                anchor=anchor,
+                seq=seq,
+                change_id=change_id,
+            )
+        )
+
     def _thread_for(self, client_ref: str) -> str:
         return f"{self._session.session_id}:{client_ref}"
 
@@ -426,6 +541,13 @@ def _interrupt_value(pending: object) -> dict[str, Any]:
     candidate = pending[0] if isinstance(pending, list | tuple) and pending else pending
     value = getattr(candidate, "value", candidate)
     return value if isinstance(value, dict) else {}
+
+
+def _parsed(raw: object) -> Anchor | None:
+    try:
+        return Anchor.parse(raw) if isinstance(raw, str) else None
+    except InvalidAnchorError:  # pragma: no cover — focus anchors come from our own state
+        return None
 
 
 def _client_ref_of(raw: object) -> str | None:

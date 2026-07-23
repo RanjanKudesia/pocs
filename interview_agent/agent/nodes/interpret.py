@@ -14,9 +14,10 @@ from interview_agent.agent.deps import TurnDeps
 from interview_agent.agent.state import Proposal, TurnNode, TurnState
 from interview_agent.core.coverage_policy import mark_answered, next_question
 from interview_agent.core.validation.format import validate_note_format
-from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.anchors import Anchor, AnchorScope
 from interview_agent.domain.changes import ChangeOrigin, NoteDelta, QuestionDelta
 from interview_agent.domain.notes import Note, NoteKind, NoteState, Provenance
+from interview_agent.domain.session import SessionState
 from interview_agent.errors import InvalidAnchorError
 from interview_agent.logging import get_logger
 
@@ -31,6 +32,10 @@ class Interpretation(BaseModel):
     anchors: list[str] = Field(default_factory=list)
     text: str | None = None
     state: str | None = None
+    kind: str | None = Field(
+        default=None,
+        description="Only for a line that does not exist yet, e.g. an exclusion.",
+    )
     clarification: str | None = None
     note: str | None = None
 
@@ -90,10 +95,7 @@ def _to_proposal(
             ),
         }
 
-    deltas = tuple(
-        _delta(deps, anchor, interpretation.text, interpretation.state, interpretation.note)
-        for anchor in anchors
-    )
+    deltas = tuple(_delta(deps, anchor, interpretation) for anchor in anchors)
     question_deltas = _answered_questions(deps, anchors)
 
     problems = _format_problems(deps, deltas)
@@ -120,7 +122,14 @@ def _to_proposal(
 
 
 def _resolve(raw: list[str], deps: TurnDeps) -> tuple[list[Anchor], list[str]]:
-    known = set(deps.working_copy.state.anchors())
+    """Turn what the model named into anchors, refusing anything we cannot place.
+
+    A line that does not exist yet is allowed — a manager may tell us something nobody
+    thought to ask about — but only on a table or link the workbook actually has. That
+    is the difference between adding a note and inventing a table.
+    """
+    state = deps.working_copy.state
+    known = set(state.anchors())
     resolved: list[Anchor] = []
     unknown: list[str] = []
 
@@ -131,7 +140,7 @@ def _resolve(raw: list[str], deps: TurnDeps) -> tuple[list[Anchor], list[str]]:
             unknown.append(candidate)
             continue
 
-        if anchor in known:
+        if anchor in known or _addresses_something_real(anchor, state):
             resolved.append(anchor)
         else:
             unknown.append(candidate)
@@ -139,31 +148,61 @@ def _resolve(raw: list[str], deps: TurnDeps) -> tuple[list[Anchor], list[str]]:
     return resolved, unknown
 
 
-def _delta(
-    deps: TurnDeps, anchor: Anchor, text: str, state: str | None, note: str | None
-) -> NoteDelta:
+def _addresses_something_real(anchor: Anchor, state: SessionState) -> bool:
+    """Whether a line we do not have yet would at least hang off something we do."""
+    if anchor.scope is AnchorScope.OVERALL:
+        return True
+    if anchor.scope is AnchorScope.TABLE:
+        return anchor.target in state.outline.table_ids()
+
+    return any(link.relationship_id == anchor.target for link in state.outline.relationships)
+
+
+def _delta(deps: TurnDeps, anchor: Anchor, interpretation: Interpretation) -> NoteDelta:
+    text = (interpretation.text or "").strip()
     before = deps.working_copy.state.note_for(anchor)
-    after = (
-        before.model_copy(
+
+    if before is not None:
+        after = before.model_copy(
             update={
-                "text": text.strip(),
-                "state": _state_for(state),
+                "text": text,
+                "state": _state_for(interpretation.state),
                 "provenance": Provenance.MANAGER,
                 "confidence": None,
-                "manager_text": note or before.manager_text,
+                "manager_text": interpretation.note or before.manager_text,
             }
         )
-        if before is not None
-        else Note(
+    else:
+        after = Note(
             anchor=anchor,
-            kind=NoteKind.FREE_NOTE,
-            state=_state_for(state),
-            text=text.strip(),
+            kind=_kind_for(interpretation.kind, anchor),
+            state=_state_for(interpretation.state),
+            text=text,
             provenance=Provenance.MANAGER,
-            manager_text=note,
+            manager_text=interpretation.note,
         )
-    )
+
     return NoteDelta(anchor=anchor, before=before, after=after)
+
+
+def _kind_for(raw: str | None, anchor: Anchor) -> NoteKind:
+    """What sort of line this is. The facet is a better clue than anything a model says."""
+    if raw:
+        try:
+            return NoteKind(raw)
+        except ValueError:
+            pass
+
+    by_facet = {
+        "meaning": NoteKind.GRAIN,
+        "exclusions": NoteKind.EXCLUSION,
+        "exclusion": NoteKind.EXCLUSION,
+        "rule": NoteKind.RULE,
+        "rules": NoteKind.RULE,
+        "status": NoteKind.RELATIONSHIP,
+        "definition": NoteKind.MEASURE_DEFINITION,
+    }
+    return by_facet.get(anchor.facet, NoteKind.FREE_NOTE)
 
 
 def _state_for(raw: str | None) -> NoteState:

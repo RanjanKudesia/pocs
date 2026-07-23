@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from interview_agent.domain.changes import Change, ChangeLog
 from interview_agent.domain.session import Session, SessionState
+from interview_agent.domain.transcript import Transcript, Utterance
 from interview_agent.errors import StorageError
 from interview_agent.ports.storage import StoredDocument
 
@@ -27,6 +28,7 @@ class WorkingCopyDocument(BaseModel, frozen=True):
     session: Session
     initial_state: SessionState
     changes: tuple[Change, ...] = ()
+    utterances: tuple[Utterance, ...] = ()
     saved_at: datetime | None = None
 
 
@@ -43,12 +45,14 @@ class WorkingCopy:
         initial_state: SessionState,
         *,
         log: ChangeLog | None = None,
+        transcript: Transcript | None = None,
         last_saved_at: datetime | None = None,
     ) -> None:
         """Hold ``initial_state`` as the session's starting point."""
         self._session = session
         self._initial_state = initial_state
         self._log = log or ChangeLog()
+        self._transcript = transcript or Transcript()
         self._state = self._log.fold(initial_state)
         self._dirty = False
         self._last_saved_at = last_saved_at
@@ -76,6 +80,11 @@ class WorkingCopy:
         return self._log
 
     @property
+    def transcript(self) -> Transcript:
+        """Everything said in this session, oldest first."""
+        return self._transcript
+
+    @property
     def dirty(self) -> bool:
         """Whether there are committed changes not yet persisted."""
         return self._dirty
@@ -95,6 +104,16 @@ class WorkingCopy:
         """
         self._log.append(change)
         self._state = state
+        self._dirty = True
+
+    def say(self, utterance: Utterance) -> None:
+        """Record something said.
+
+        Not a state change, so it does not go through the commit engine — but it does
+        make the copy dirty, because losing the conversation to a crash would leave
+        the decisions unexplained.
+        """
+        self._transcript.append(utterance)
         self._dirty = True
 
     def set_session(self, session: Session) -> None:
@@ -120,6 +139,7 @@ class WorkingCopy:
             session=self._session,
             initial_state=self._initial_state,
             changes=self._log.entries,
+            utterances=self._transcript.entries,
             saved_at=self._last_saved_at,
         )
         dumped: dict[str, Any] = document.model_dump(mode="json")
@@ -147,6 +167,7 @@ class WorkingCopy:
             parsed.session,
             parsed.initial_state,
             log=ChangeLog(parsed.changes),
+            transcript=Transcript(parsed.utterances),
             last_saved_at=parsed.saved_at,
         )
 

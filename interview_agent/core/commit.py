@@ -121,6 +121,7 @@ class CommitEngine:
         origin: ChangeOrigin,
         actor: str,
         reason: str = "",
+        turn_id: str | None = None,
         confirmed_by_manager: bool = False,
         override: Override | None = None,
     ) -> Change:
@@ -138,6 +139,7 @@ class CommitEngine:
             deltas=deltas,
             question_deltas=question_deltas,
             reason=reason,
+            turn_id=turn_id,
             confirmed_by_manager=confirmed_by_manager,
             override_reason=override.reason if override else None,
             overridden_evidence=override.evidence if override else None,

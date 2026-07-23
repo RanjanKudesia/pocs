@@ -8,6 +8,7 @@ that finishing kicks off.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -20,22 +21,28 @@ from interview_agent.agent.state import TurnState
 from interview_agent.core.card_builder import build_card
 from interview_agent.core.data_mapping import WorkbookData, build_workbook_data
 from interview_agent.core.graph_mapping import build_initial_state
+from interview_agent.core.graph_patch import build_patch
 from interview_agent.core.lookup import LookupService
 from interview_agent.core.validation.data import DataChecks
-from interview_agent.domain.session import SessionStatus
+from interview_agent.domain.session import SessionState, SessionStatus
+from interview_agent.domain.transcript import Speaker, Utterance, UtteranceKind
 from interview_agent.errors import (
     InterviewAgentError,
+    SessionAlreadyActiveError,
     SessionNotFoundError,
+    StorageError,
     UpstreamArtifactError,
 )
 from interview_agent.logging import get_logger
 from interview_agent.ports.card_sink import CardSinkPort
 from interview_agent.ports.clock import ClockPort
 from interview_agent.ports.data_source import DataSourcePort
+from interview_agent.ports.graph_patch_sink import GraphPatchSinkPort
 from interview_agent.ports.graph_source import GraphSourcePort
 from interview_agent.ports.llm import LLMPort
 from interview_agent.ports.storage import StoragePort
 from interview_agent.session.registry import ActiveSession, SessionRegistry
+from interview_agent.session.working_copy import WorkingCopy
 from interview_agent.settings import Settings
 
 log = get_logger(__name__)
@@ -56,11 +63,12 @@ class CardStatus(StrEnum):
 
 @dataclass
 class CardState:
-    """What is known about a session's card."""
+    """What is known about a session's card, and the patch that goes out with it."""
 
     status: CardStatus = CardStatus.NOT_REQUESTED
     version: int | None = None
     location: str | None = None
+    patch_location: str | None = None
     error: str | None = None
 
 
@@ -95,6 +103,7 @@ class Runtime:
         card_sink: CardSinkPort,
         llm: LLMPort,
         clock: ClockPort,
+        patch_sink: GraphPatchSinkPort | None = None,
     ) -> None:
         """Bind the runtime to the collaborators every session it starts will share."""
         self._settings = settings
@@ -103,6 +112,7 @@ class Runtime:
         self._data_source = data_source
         self._storage = storage
         self._card_sink = card_sink
+        self._patch_sink = patch_sink
         self._llm = llm
         self._clock = clock
         self._runtimes: dict[str, SessionRuntime] = {}
@@ -112,13 +122,63 @@ class Runtime:
     def start(self, category_id: str, *, actor: str) -> SessionRuntime:
         """Load the upstream artifacts, seed the agenda, and open a session."""
         raw_graph = self._graph_source.load(category_id)
-        raw_data = self._data_source.load(category_id)
 
-        workbook = build_workbook_data(category_id, raw_data)
-        checks = DataChecks(workbook, example_limit=self._settings.validation_example_limit)
+        workbook, checks = self._workbook_for(category_id)
         initial = build_initial_state(category_id, raw_graph)
 
         active = self._registry.create(initial, actor=actor, checks=checks)
+        return self._wire(active, workbook, checks)
+
+    async def resume(self, session_id: str) -> SessionRuntime:
+        """Put a session read back from storage on the air again.
+
+        The upstream artifacts are loaded fresh; everything the manager decided comes
+        from the stored change log, folded back over the starting state. The
+        conversation comes back with it, so the agent knows what has already been said.
+
+        Raises:
+            SessionNotFoundError: if nothing is stored under that id.
+            SessionAlreadyActiveError: if it — or its category — is already open.
+        """
+        if session_id in self._runtimes:
+            raise SessionAlreadyActiveError(
+                "That session is already open.", details={"session_id": session_id}
+            )
+
+        try:
+            document = await self._storage.load(f"sessions/{session_id}")
+        except StorageError as exc:
+            raise SessionNotFoundError(
+                "There is no saved session with that id.",
+                details={"session_id": session_id},
+            ) from exc
+
+        working_copy = WorkingCopy.from_document(document)
+        workbook, checks = self._workbook_for(working_copy.session.category_id)
+
+        active = self._registry.adopt(working_copy)
+        runtime = self._wire(active, workbook, checks)
+
+        working_copy.say(
+            Utterance(
+                utterance_id=str(uuid.uuid4()),
+                turn_id=f"resume:{session_id}",
+                speaker=Speaker.SYSTEM,
+                kind=UtteranceKind.NOTICE,
+                text="Picked the session back up where it was left.",
+                at=self._clock.now(),
+                seq=working_copy.log.last_seq or None,
+            )
+        )
+        return runtime
+
+    def _workbook_for(self, category_id: str) -> tuple[WorkbookData, DataChecks]:
+        workbook = build_workbook_data(category_id, self._data_source.load(category_id))
+        return workbook, DataChecks(workbook, example_limit=self._settings.validation_example_limit)
+
+    def _wire(
+        self, active: ActiveSession, workbook: WorkbookData, checks: DataChecks
+    ) -> SessionRuntime:
         deps = TurnDeps(
             working_copy=active.working_copy,
             engine=active.engine,
@@ -267,13 +327,34 @@ class Runtime:
             location = await self._card_sink.write(
                 state.category_id, version, card.model_dump(mode="json")
             )
+            patch_location = await self._write_patch(runtime, state)
         except InterviewAgentError as exc:
             log.warning("card.failed", session_id=runtime.session_id, code=exc.code)
             runtime.card = CardState(status=CardStatus.FAILED, error=exc.message)
             return
 
-        runtime.card = CardState(status=CardStatus.READY, version=version, location=location)
+        runtime.card = CardState(
+            status=CardStatus.READY,
+            version=version,
+            location=location,
+            patch_location=patch_location,
+        )
         await runtime.active.autosave.save_now()
+
+    async def _write_patch(self, runtime: SessionRuntime, state: SessionState) -> str | None:
+        """Hand the manager's corrections back to whoever produced the graph."""
+        if self._patch_sink is None:
+            return None
+
+        patch = build_patch(
+            state,
+            runtime.active.working_copy.log,
+            session_id=runtime.session_id,
+            created_at=self._clock.now(),
+        )
+        return await self._patch_sink.write(
+            state.category_id, runtime.session_id, patch.model_dump(mode="json")
+        )
 
     # --- turns -------------------------------------------------------------------
 

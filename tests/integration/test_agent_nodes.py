@@ -12,7 +12,7 @@ from interview_agent.agent.state import DirectEdit, Proposal, TurnKind, TurnStat
 from interview_agent.core.coverage_policy import mark_answered, next_question
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.changes import Change, ChangeOrigin, NoteDelta
-from interview_agent.domain.notes import NoteState
+from interview_agent.domain.notes import NoteKind, NoteState, Provenance
 from tests.fakes.fake_llm import FakeLLM
 
 WEEKLY_SALES = Anchor.parse("weekly_sales.meaning")
@@ -337,20 +337,65 @@ async def test_intake_asks_the_model_when_nothing_is_on_the_agenda(
 async def test_interpret_adds_a_line_that_was_not_there_before(
     deps: TurnDeps, llm: FakeLLM
 ) -> None:
-    """A manager can tell us something we never thought to record."""
+    """A manager can tell us something nobody thought to ask about."""
     anchor = Anchor.parse("weekly_sales.exclusions")
     llm.queue(
         Interpretation(
             anchors=[str(anchor)],
             text="Staff purchases are left out of these figures.",
             state="confirmed",
+            kind="exclusion",
         )
     )
 
     result = await interpret.build(deps)(_turn(message="Staff purchases are not in there."))
 
-    assert result["proposal"] is None, "we only write to lines we already know about"
-    assert result["clarification"]
+    proposal = result["proposal"]
+    assert proposal is not None
+    delta = proposal.change.deltas[0]
+    assert delta.before is None, "the line did not exist before"
+    assert delta.after is not None
+    assert delta.after.kind is NoteKind.EXCLUSION
+    assert delta.after.provenance is Provenance.MANAGER
+
+
+async def test_interpret_infers_the_kind_of_a_new_line_from_its_anchor(
+    deps: TurnDeps, llm: FakeLLM
+) -> None:
+    """The facet is a better clue than anything the model volunteers."""
+    llm.queue(
+        Interpretation(
+            anchors=["shops.exclusions"],
+            text="Concession counters inside other shops are not listed.",
+            state="confirmed",
+        )
+    )
+
+    result = await interpret.build(deps)(_turn(message="Concessions are not in there."))
+
+    proposal = result["proposal"]
+    assert proposal is not None
+    assert proposal.change.deltas[0].after is not None
+    assert proposal.change.deltas[0].after.kind is NoteKind.EXCLUSION
+
+
+async def test_interpret_still_refuses_a_line_on_a_table_we_do_not_have(
+    deps: TurnDeps, llm: FakeLLM
+) -> None:
+    """Adding a note is allowed; inventing a table is not."""
+    llm.queue(
+        Interpretation(
+            anchors=["deliveries.meaning"],
+            text="One row per delivery.",
+            state="confirmed",
+            kind="grain",
+        )
+    )
+
+    result = await interpret.build(deps)(_turn(message="Deliveries is one row per drop."))
+
+    assert result["proposal"] is None
+    assert "not sure which line" in (result["clarification"] or "")
 
 
 async def test_interpret_falls_back_to_confirmed_for_a_state_it_cannot_read(
@@ -400,3 +445,58 @@ async def test_interpret_ignores_a_focus_anchor_it_cannot_read(
     result = await interpret.build(deps)(_turn(message="One row per shop.", focus_anchor="!!!"))
 
     assert result["proposal"] is not None
+
+
+async def test_interpret_can_add_a_line_about_the_workbook_itself(
+    deps: TurnDeps, llm: FakeLLM
+) -> None:
+    llm.queue(
+        Interpretation(
+            anchors=["overall.scope"],
+            text="This covers the take-home range only, not on-trade.",
+            state="confirmed",
+        )
+    )
+
+    result = await interpret.build(deps)(_turn(message="It is take-home only."))
+
+    assert result["proposal"] is not None
+
+
+async def test_interpret_can_add_a_line_about_an_existing_link(
+    deps: TurnDeps, llm: FakeLLM
+) -> None:
+    llm.queue(
+        Interpretation(
+            anchors=["rel.sales_to_products.rule"],
+            text="Match on the first eight characters when the code has a suffix.",
+            state="confirmed",
+        )
+    )
+
+    result = await interpret.build(deps)(_turn(message="Match on the first eight."))
+
+    proposal = result["proposal"]
+    assert proposal is not None
+    assert proposal.change.deltas[0].after is not None
+    # A rule hanging off a link is still a rule — the facet decides, not what it is on.
+    assert proposal.change.deltas[0].after.kind is NoteKind.RULE
+
+
+async def test_interpret_ignores_a_kind_it_cannot_read(deps: TurnDeps, llm: FakeLLM) -> None:
+    """A made-up kind falls back to what the anchor's facet implies."""
+    llm.queue(
+        Interpretation(
+            anchors=["weekly_sales.exclusions"],
+            text="Staff purchases are left out.",
+            state="confirmed",
+            kind="not-a-real-kind",
+        )
+    )
+
+    result = await interpret.build(deps)(_turn(message="Staff purchases are out."))
+
+    proposal = result["proposal"]
+    assert proposal is not None
+    assert proposal.change.deltas[0].after is not None
+    assert proposal.change.deltas[0].after.kind is NoteKind.EXCLUSION

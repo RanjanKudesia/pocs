@@ -19,9 +19,10 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**All ten phases complete.** The backend is done: domain model, commit engine, validation,
-lookups, agenda, LLM boundary, agent graph, REST + WebSocket, model card, and hardening.
-The React frontend is another team's.
+**All ten phases complete, plus a follow-up round** closing the gaps found in review:
+the conversation is now kept and sessions can be resumed, a manager can set a question
+aside, the agent can add lines nobody thought to ask about, and the corrections a session
+makes are handed back to whoever produced the relationship graph.
 
 ## Requirements
 
@@ -223,6 +224,49 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## The conversation, and picking a session back up
+
+Two records come out of a session, and they are joined:
+
+- **The change log** — every decision, with actor, origin, sequence number and the
+  evidence any override contradicted.
+- **The transcript** — every *exchange*, including the ones that changed nothing: what
+  the manager said, what the agent asked, what a lookup answered, what was set aside.
+
+They join on `turn_id`, and an utterance that caused a commit carries its `seq`. So a line
+of the notes can be traced back to the sentence that settled it, and a question that was
+never answered still shows what was said around it.
+
+The transcript is kept beside the log rather than inside it, because an utterance is not a
+state change — see [ADR 6](docs/adr/0006-append-only-log.md).
+
+Both are persisted with the working copy, so `POST /sessions/{id}/resume` puts an
+interrupted session back exactly where it was: notes, agenda and conversation. Starting a
+*second* session for a category is still an error — resuming is picking the same sitting
+back up, not starting another.
+
+## Handing corrections back upstream
+
+The card tells the answering agent what things mean. `core/graph_patch.py` reads the same
+change log for a different reader — whoever produced the relationship graph — and says
+where their inference was wrong, in **their** vocabulary:
+
+```json
+{
+  "anchor": "weekly_sales.meaning",
+  "upstream_path": "tables[weekly_sales].inferred_meaning",
+  "inferred": "One row for every product sold in one shop in one week.",
+  "agreed":   "Each row is one product, in one shop, for one week.",
+  "decided_by": "alex.manager",
+  "overrode_evidence": null
+}
+```
+
+Only the manager's own decisions appear — seeding is ours, not a correction of anything.
+The last word on a line wins, so someone who corrects themselves three times produces one
+entry. A line the manager *added* has no `upstream_path`, and saying so is more useful than
+inventing one. Written on finish, alongside the card, through `GraphPatchSinkPort`.
 
 ## The card
 

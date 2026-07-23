@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from interview_agent.adapters.card_fixture import StorageCardSink
 from interview_agent.adapters.data_fixture import FixtureDataSource
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
+from interview_agent.adapters.graph_patch_fixture import StorageGraphPatchSink
 from interview_agent.agent.deps import TurnDeps
 from interview_agent.api.runtime import Runtime
 from interview_agent.core.commit import CommitEngine
@@ -187,6 +188,12 @@ def card_sink(storage: FakeStorage) -> StorageCardSink:
 
 
 @pytest.fixture
+def patch_sink(storage: FakeStorage) -> StorageGraphPatchSink:
+    """The sink that hands the manager's corrections back to the graph producer."""
+    return StorageGraphPatchSink(storage)
+
+
+@pytest.fixture
 def api_settings() -> Settings:
     """Settings for a test app, pointed at the fixtures this repository ships."""
     return Settings(
@@ -204,6 +211,7 @@ def api_runtime(
     clock: FakeClock,
     llm: FakeLLM,
     card_sink: StorageCardSink,
+    patch_sink: StorageGraphPatchSink,
     api_settings: Settings,
 ) -> Runtime:
     """A runtime wired entirely to fakes and the static fixtures."""
@@ -216,6 +224,7 @@ def api_runtime(
         data_source=FixtureDataSource(FIXTURES_DIR / "json1_extraction.json"),
         storage=storage,
         card_sink=card_sink,
+        patch_sink=patch_sink,
         llm=llm,
         clock=clock,
     )

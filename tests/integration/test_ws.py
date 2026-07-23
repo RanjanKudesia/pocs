@@ -11,7 +11,8 @@ from starlette.testclient import WebSocketTestSession
 from interview_agent.agent.nodes.interpret import Interpretation
 from interview_agent.agent.nodes.reflect import Reflection
 from interview_agent.api.runtime import Runtime
-from interview_agent.core.coverage_policy import next_question
+from interview_agent.core.coverage_policy import mark_answered, next_question
+from interview_agent.domain.changes import ChangeOrigin
 from interview_agent.domain.notes import NoteState
 from tests.fakes.fake_llm import FakeLLM
 
@@ -31,8 +32,8 @@ def _open(client: TestClient, session_id: str) -> Any:
 
 
 def _drain_opening(socket: WebSocketTestSession) -> list[dict[str, Any]]:
-    """The document and the coverage a fresh connection always receives."""
-    return [socket.receive_json(), socket.receive_json()]
+    """The document, the transcript and the coverage a fresh connection receives."""
+    return [socket.receive_json() for _ in range(3)]
 
 
 def _collect(socket: WebSocketTestSession, count: int) -> list[dict[str, Any]]:
@@ -53,9 +54,11 @@ def test_connecting_sends_the_current_document(client: TestClient) -> None:
     session_id = _start(client)
 
     with _open(client, session_id) as socket:
-        document, coverage = _drain_opening(socket)
+        document, transcript, coverage = _drain_opening(socket)
 
     assert document["type"] == "document"
+    assert transcript["type"] == "transcript"
+    assert transcript["utterances"] == []
     assert document["seq"] == 0
     assert document["document"]["blocks"]
     assert coverage["type"] == "coverage"
@@ -93,7 +96,7 @@ def test_reconnect_after_disconnect_receives_current_document(
         _collect(socket, 4)
 
     with _open(client, session_id) as socket:
-        document, _ = _drain_opening(socket)
+        document, _transcript, _coverage = _drain_opening(socket)
 
     assert document["seq"] == 1
     blocks = {
@@ -397,3 +400,51 @@ def test_the_connection_register_knows_what_is_open(client: TestClient) -> None:
         assert session_id in connections
 
     assert session_id not in connections
+
+
+def test_the_agent_records_the_question_it_asks_next(client: TestClient, llm: FakeLLM) -> None:
+    """The transcript reads as a conversation, not only as the manager's half of it."""
+    session_id = _start(client)
+    _answer(llm)
+
+    with _open(client, session_id) as socket:
+        _drain_opening(socket)
+        socket.send_json({"type": "message", "client_ref": "c1", "text": "Yes."})
+        _collect(socket, 4)
+
+    said = client.get(f"/sessions/{session_id}/transcript").json()["utterances"]
+    speakers = [entry["speaker"] for entry in said]
+    kinds = [entry["kind"] for entry in said]
+
+    assert speakers == ["manager", "agent", "agent"]
+    assert kinds[-1] == "question", "the next question is on the record too"
+    assert said[1]["seq"] == 1, "the reply is tied to the commit it explains"
+
+
+def test_nothing_is_recorded_when_the_agenda_is_empty(
+    client: TestClient, api_runtime: Runtime
+) -> None:
+    """With nothing left to ask, the turn ends without inventing a question."""
+    session_id = _start(client)
+    session = api_runtime.get(session_id)
+    engine = session.active.engine
+
+    while (question := next_question(session.active.working_copy.state)) is not None:
+        engine.commit(
+            engine.draft(
+                anchors=(question.anchor,),
+                question_deltas=(
+                    mark_answered(session.active.working_copy.state, question.question_id),
+                ),
+                origin=ChangeOrigin.CHAT,
+                actor="alex.manager",
+            )
+        )
+
+    with _open(client, session_id) as socket:
+        _drain_opening(socket)
+        socket.send_json({"type": "ping", "client_ref": "p1"})
+        socket.receive_json()
+
+    said = client.get(f"/sessions/{session_id}/transcript").json()["utterances"]
+    assert said == []
