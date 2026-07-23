@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
+from datetime import datetime
 
 from interview_agent.errors import StorageError
 from interview_agent.logging import get_logger
@@ -11,6 +14,9 @@ from interview_agent.ports.storage import StoragePort
 from interview_agent.session.working_copy import WorkingCopy
 
 log = get_logger(__name__)
+
+SaveListener = Callable[[datetime, int], Awaitable[None]]
+"""Told when a save lands, with when it happened and what it covered."""
 
 
 class AutosaveTask:
@@ -37,6 +43,7 @@ class AutosaveTask:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._save_count = 0
+        self._listeners: list[SaveListener] = []
 
     @property
     def running(self) -> bool:
@@ -47,6 +54,15 @@ class AutosaveTask:
     def save_count(self) -> int:
         """How many writes this task has actually performed."""
         return self._save_count
+
+    def listen(self, listener: SaveListener) -> None:
+        """Be told when a save lands, so an open socket can say so on screen."""
+        self._listeners.append(listener)
+
+    def stop_listening(self, listener: SaveListener) -> None:
+        """Stop being told. Called when a socket closes."""
+        with contextlib.suppress(ValueError):
+            self._listeners.remove(listener)
 
     def start(self) -> None:
         """Begin saving on the interval. Calling twice is a no-op."""
@@ -119,4 +135,17 @@ class AutosaveTask:
                 seq=seq,
                 changes=len(self._working_copy.log),
             )
+            await self._announce(seq)
             return True
+
+    async def _announce(self, seq: int) -> None:
+        """Tell whoever is listening. A listener that fails must not fail the save."""
+        at = self._working_copy.last_saved_at
+        if at is None:  # pragma: no cover — mark_saved always sets it
+            return
+
+        for listener in list(self._listeners):
+            try:
+                await listener(at, seq)
+            except Exception:
+                log.warning("autosave.listener_failed", exc_info=True)

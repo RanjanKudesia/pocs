@@ -448,3 +448,22 @@ def test_nothing_is_recorded_when_the_agenda_is_empty(
 
     said = client.get(f"/sessions/{session_id}/transcript").json()["utterances"]
     assert said == []
+
+
+def test_an_open_socket_is_told_when_its_work_is_saved(client: TestClient) -> None:
+    """The manager sees that their work is safe without having to ask."""
+    session_id = _start(client)
+
+    with _open(client, session_id) as socket:
+        _drain_opening(socket)
+        socket.send_json(
+            {"type": "edit", "client_ref": "e1", "anchor": WEEKLY_SALES, "value": WORDING}
+        )
+        _collect(socket, 3)
+
+        client.post(f"/sessions/{session_id}/save")
+        saved = socket.receive_json()
+
+    assert saved["type"] == "saved"
+    assert saved["seq"] == 1
+    assert saved["at"]

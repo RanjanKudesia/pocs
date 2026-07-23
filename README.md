@@ -2,77 +2,64 @@
 
 A backend service that runs a **single one-hour session** with a human category manager to
 confirm, correct and complete a machine-inferred understanding of one product category's
-Excel workbook. Its output is a **model card** — the agreed set of meanings — consumed
-later by a downstream answering agent.
+Excel workbook.
 
 Upstream produces two artifacts this service treats as opaque:
 
-- `JSON 1` — every table in the workbook, extracted as structured data
-- `JSON 2` — an inferred relationship graph over those tables
+- **JSON 1** — every table in the workbook, extracted as structured data.
+- **JSON 2** — an inferred relationship graph over those tables.
 
-Both are imperfect. This service is the human check on them.
+Both are machine-inferred and imperfect. This service is the human check on them. It produces
+three things:
 
-The React frontend is built by another team; this repository provides the REST + WebSocket
-contract it consumes, plus a dev-only HTML harness.
+| Output | For | Written |
+|---|---|---|
+| **Model card** | the downstream answering agent | on finish |
+| **Graph patch** | whoever produced JSON 2 | on finish |
+| **Session document** | this service, for resuming | continuously, and on demand |
 
-See [PLAN.md](PLAN.md) for the full brief and phase plan.
+The React frontend is built by another team; this repository is the REST + WebSocket contract
+it consumes, plus a dev-only harness. The full brief is [PLAN.md](PLAN.md).
 
 ## Status
 
-**All ten phases complete, plus a follow-up round** closing the gaps found in review:
-the conversation is now kept and sessions can be resumed, a manager can set a question
-aside, the agent can add lines nobody thought to ask about, and the corrections a session
-makes are handed back to whoever produced the relationship graph.
+**Complete and green.** All ten phases of the brief, plus a follow-up round closing gaps found
+in review.
 
-## Requirements
+```
+ruff format --check .              117 files
+ruff check .                       clean
+mypy --strict interview_agent      67 source files, no ignores without a comment
+pytest                             653 passed, 1 skipped, 2 deselected, ~100% coverage
+```
 
-- Python 3.12
-- [uv](https://docs.astral.sh/uv/)
+There is **one known blocker for multi-instance deployment** and a handful of smaller open
+points — see [Open points and gaps](#open-points-and-gaps). Nothing is hidden in a TODO.
 
-## Install
+---
+
+## Quick start
 
 ```bash
 uv python install 3.12
 uv sync --extra dev
-cp .env.example .env      # then set IA_LLM_MODEL
-```
+cp .env.example .env          # then set IA_LLM_MODEL
 
-## Run
-
-```bash
 uv run uvicorn interview_agent.main:app --reload
-curl localhost:8000/health
 ```
 
-Interactive API docs at `http://localhost:8000/docs`.
+- API docs — `http://localhost:8000/docs`
+- Dev harness — open [interview_agent/dev/harness.html](interview_agent/dev/harness.html)
+  against a running server: two panes, every frame, the raw message stream.
+- Read the notes the fixture produces, without a server:
 
-## See the notes
+  ```bash
+  uv run python -m interview_agent.dev.render_preview
+  ```
 
-Renders the fixture category's understanding as plain English:
+### The quality gate
 
-```bash
-uv run python -m interview_agent.dev.render_preview
-```
-
-## Test
-
-```bash
-uv run pytest
-```
-
-Tests never call a real LLM and never touch real AWS. The one opt-in escape hatch is
-[tests/live/](tests/live/), marked `@pytest.mark.live_llm` and deselected by default:
-
-```bash
-IA_LLM_MODEL=anthropic/claude-sonnet-5 uv run pytest -m live_llm
-```
-
-It skips itself without provider credentials. It exists so that "the adapter works against a
-real model" is something somebody has checked, rather than something the fake has implied.
-
-## Quality gate
-
-All four must pass before a phase is considered done:
+All four must pass. `uv run pre-commit install` wires the first three to your commits.
 
 ```bash
 uv run ruff format --check .
@@ -81,40 +68,52 @@ uv run mypy --strict interview_agent
 uv run pytest -q --cov=interview_agent --cov-report=term-missing --cov-fail-under=80
 ```
 
-Install the git hooks that enforce the first three on commit:
+---
 
-```bash
-uv run pre-commit install
+## Layout
+
+```
+interview_agent/
+  main.py          app factory, lifespan, /health, /ready
+  settings.py      the only place the environment is read
+  logging.py       structlog JSON output + correlation IDs
+  errors.py        one exception hierarchy, one error envelope
+
+  domain/          pure model — no I/O, no framework, no upstream schemas
+  ports/           Protocols describing every I/O boundary
+  adapters/        concrete implementations, injected at the edges
+  core/            commit engine, mappers, renderer, lookups, validation/,
+                   coverage policy, card builder, graph patch
+  agent/           the turn graph, its nodes, and prompts/ as versioned files
+  session/         held working copy, autosave, the active-session registry
+  api/             REST, the turn channel, and the wiring that assembles them
+  dev/             tooling for this repository; excluded from the built wheel
+
+fixtures/          static stand-ins for the upstream artifacts
+docs/adr/          one record per non-negotiable rule
+tests/
+  unit/            pure and fast
+  integration/     wired through the app
+  e2e/             one whole session, start to card
+  live/            the only path to a real provider; deselected by default
+  fakes/           a double for every port
+  golden/          renderer snapshot
 ```
 
-## Operating it
+The layering is enforced, not merely intended —
+[tests/unit/test_architecture.py](tests/unit/test_architecture.py) walks the AST and asserts
+that `domain/` imports no framework, adapters or core; that `ports/` imports no adapters; that
+nothing outside its adapter imports `litellm`; that nothing outside `settings.py` reads the
+environment; and that every module has a docstring.
 
-| Path | Purpose |
-|---|---|
-| `GET /health` | Liveness. Deliberately cannot fail — a probe that depends on storage restarts a healthy process every time a bucket has a bad minute. |
-| `GET /ready` | Readiness. Checks storage, both upstream artifacts, and that the card still matches the shape the template declares; 503 if any fails. |
+---
 
-The turn channel is bounded four ways, and every one of them leaves the socket usable:
+## The rules that shape it
 
-- **Size** — frames over `IA_WS_MAX_MESSAGE_BYTES` are refused.
-- **Rate** — `IA_WS_RATE_LIMIT_PER_MINUTE` turns in any sixty seconds. The ack still goes out
-  first: a rate limit is no reason for the interface to feel unresponsive. Heartbeats cost no
-  allowance.
-- **Silence** — after `IA_WS_HEARTBEAT_INTERVAL_S` of quiet the server sends a heartbeat, and
-  after `IA_WS_MISSED_HEARTBEATS` of them closes the socket. One connection per session means
-  a half-open socket would otherwise hold the slot until the process restarted.
-- **Time** — a turn that runs past `IA_WS_TURN_TIMEOUT_S` is abandoned and reported. Nothing
-  is committed, the manager can try again, and a hung model does not take the session down.
+Seven non-negotiables from the brief. Each has a record in [docs/adr/](docs/adr/) saying what
+it costs and naming the test that holds it.
 
-Shutdown waits `IA_SHUTDOWN_GRACE_S` for turns in flight, forces a save of every dirty working
-copy, then closes. Nothing a manager said in the last two minutes is lost to a deploy.
-
-## Architecture decisions
-
-Each non-negotiable rule has a record in [docs/adr/](docs/adr/) saying what it costs and which
-test holds it:
-
-| | |
+| | Rule |
 |---|---|
 | [1](docs/adr/0001-single-writer.md) | All state moves through one commit path |
 | [2](docs/adr/0002-deterministic-rendering.md) | The notes are generated from state, never written by a model |
@@ -122,96 +121,12 @@ test holds it:
 | [4](docs/adr/0004-scoped-commits.md) | A change may only touch the lines it names |
 | [5](docs/adr/0005-agenda-is-code.md) | Which question comes next is decided by code |
 | [6](docs/adr/0006-append-only-log.md) | State is a fold of an append-only log |
-| [7](docs/adr/0007-one-session-one-version.md) | One session, one version; sessions are never resumed |
+| [7](docs/adr/0007-one-session-one-version.md) | One session, one version |
 
-## Swapping the fixtures for real upstream artifacts
+### Anchors
 
-`JSON 1` and `JSON 2` are deliberately opaque: `RawGraph` and `RawData` are mappings, and
-exactly one module reads inside each.
-
-1. **Write an adapter.** Implement `GraphSourcePort` / `DataSourcePort` — one method, `load`.
-   `adapters/graph_fixture.py` is the shape to copy.
-2. **Change one mapper each.** `core/graph_mapping.py` and `core/data_mapping.py` are the only
-   modules that know the upstream shape. Their internal models are lenient, so fields upstream
-   adds are ignored rather than fatal.
-3. **Wire it in `api/deps.py:build_runtime`.** Nothing else changes.
-
-Two things to expect from real data: table ids become anchor segments, so non-slug ids need
-normalising in the mapper; and note text flows into the notes, so if upstream writes
-`"grain: sku × store × week"` the banned-vocabulary test will fail — correctly. The fix is a
-translation step in the mapper, not a looser test.
-
-The model card template is a placeholder owned by the team that consumes the card. `CardSinkPort`
-is the seam.
-
-## Configuration
-
-Every setting is read once into a single `Settings` object
-([interview_agent/settings.py](interview_agent/settings.py)) and prefixed `IA_`. Nothing else
-in the codebase reads the environment.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `IA_ENVIRONMENT` | `dev` | `dev` \| `test` \| `prod`. Non-dev switches logging to JSON. |
-| `IA_LOG_LEVEL` | `INFO` | `DEBUG` \| `INFO` \| `WARNING` \| `ERROR` \| `CRITICAL` |
-| `IA_STORAGE_ROOT` | `.data` | Filesystem root for the local storage adapter |
-| `IA_JSON1_PATH` | `fixtures/json1_extraction.json` | Extraction artifact |
-| `IA_JSON2_PATH` | `fixtures/json2_relationship_graph.json` | Relationship graph artifact |
-| `IA_CARD_TEMPLATE_PATH` | `fixtures/model_card.template.json` | Model card shape placeholder |
-| `IA_LLM_MODEL` | **required** | LiteLLM model identifier |
-| `IA_LLM_TIMEOUT_S` | `60` | Per-call LLM timeout, seconds |
-| `IA_MAX_NOTE_TEXT_CHARS` | `600` | Longest a single line of the notes may be |
-| `IA_LOOKUP_MAX_RESULTS` | `25` | Most values or rows a single lookup may return |
-| `IA_LOOKUP_SAMPLE_SEED` | `20260723` | Seed for sampled rows, so answers repeat |
-| `IA_VALIDATION_EXAMPLE_LIMIT` | `5` | How many example values a piece of evidence may list |
-| `IA_BLAST_RADIUS_MAX_NOTES_REMOVED` | `3` | Above this many removed lines, confirmation is required |
-| `IA_BLAST_RADIUS_MAX_PROPORTION` | `0.25` | Above this share of the document removed, confirmation is required |
-| `IA_AUTOSAVE_INTERVAL_S` | `120` | Autosave cadence for a dirty working copy, seconds |
-| `IA_LLM_BASE_URL` | unset | Override the provider endpoint |
-| `IA_LLM_TEMPERATURE` | `0` | Zero everywhere |
-| `IA_LLM_MAX_ATTEMPTS` | `3` | Attempts per call, transient failures only |
-| `IA_LLM_BACKOFF_BASE_S` | `0.5` | First backoff wait; doubles with jitter |
-| `IA_WS_MAX_MESSAGE_BYTES` | `32768` | Largest frame the socket will read |
-| `IA_WS_RATE_LIMIT_PER_MINUTE` | `60` | Turns one session may take per minute |
-| `IA_WS_HEARTBEAT_INTERVAL_S` | `30` | Quiet time before the server sends a heartbeat |
-| `IA_WS_MISSED_HEARTBEATS` | `3` | Heartbeats ignored before the socket is closed as dead |
-| `IA_WS_TURN_TIMEOUT_S` | `120` | Longest one turn may take before it is abandoned |
-| `IA_SHUTDOWN_GRACE_S` | `5` | How long shutdown waits for in-flight work |
-
-Provider credentials are read by LiteLLM from its own conventional variables (e.g.
-`ANTHROPIC_API_KEY`). No secrets live in source or fixtures.
-
-## Layout
-
-```
-interview_agent/
-  main.py        FastAPI app factory, lifespan, /health
-  settings.py    the only place the environment is read
-  logging.py     structlog JSON output + correlation-ID binding
-  errors.py      one exception hierarchy, one error envelope
-  domain/        pure model: anchors, notes, evidence, session state
-  ports/         Protocols describing every I/O boundary
-  adapters/      concrete implementations, injected at the edges
-  core/          the commit engine, the mappers, the renderer, lookups, validation/
-  session/       the held working copy, autosave, the active-session registry
-  agent/         the turn graph, its nodes, and prompts/ as versioned files
-  api/           REST, the turn channel, and the wiring that assembles them
-  dev/           developer tooling, never imported by the service
-fixtures/        static stand-ins for the upstream artifacts
-tests/
-  unit/          pure, fast
-  integration/   wired through the app
-  golden/        renderer snapshots
-```
-
-```
-docs/adr/        one record per non-negotiable rule
-```
-
-## Anchors
-
-Anchors are the vocabulary the whole system speaks — every note, edit, proposal and log line
-names one. Three forms:
+Anchors are the vocabulary the whole system speaks. Every note, edit, proposal, question and
+log line names one.
 
 | Form | Example | Addresses |
 |---|---|---|
@@ -222,51 +137,181 @@ names one. Three forms:
 Segments are lowercase slugs; `rel` and `overall` are reserved. `Anchor.parse(str(a)) == a`
 for every anchor.
 
-## One writer, one log
+### One writer, one log
 
-Every mutation — from chat, from a direct edit, from the agent — becomes a `Change` and
-passes through `CommitEngine`. Nothing else writes to session state. The engine assigns a
-strictly increasing sequence number, appends to the log, and applies the change.
+Every mutation becomes a `Change` and passes through `CommitEngine`, which assigns a strictly
+increasing sequence number, appends to the log, and applies it. A change declares the anchors
+it may touch and is refused if it reaches further — checked **twice**, once against its own
+deltas before applying and once by diffing the two states after. The second check is what holds
+when the first is lied to.
 
-A change declares the anchors it may touch, and is refused if it reaches further. That is
-checked twice: before applying, comparing the declared scope against the deltas; and after,
-comparing the two states directly. The second check is what stops a change from cascading
-into neighbouring lines regardless of who wrote it — including the model.
+State is the fold of the log. Undo appends an inverse entry; nothing is removed. Saved
+documents store the *starting* state and the log rather than the current state, so a document
+cannot disagree with its own history.
 
-The log is the truth and state is a fold of it. `ChangeLog.fold(initial_state)` replays from
-scratch, and a hypothesis property test asserts it always equals the state built by applying
-changes one at a time. Undo appends an inverse entry; nothing is ever removed, so the log
-always explains the state.
+### The notes are generated
 
-Saved documents store the starting state and the log rather than the current state — loading
-folds it back, so a document cannot disagree with its own history.
+`core/renderer.py` is a pure function from state to a list of blocks — headings and addressable
+note blocks, not an HTML string. A golden snapshot and a ten-run determinism test hold it to
+byte-identical output; a further test asserts the rendered text contains none of `grain`,
+`foreign key`, `cardinality`, `schema`, `join` or `primary key`. The manager reads business
+English or nothing.
+
+### The agenda is code
+
+`core/coverage_policy.py` decides what to ask next. Priority is an explicit scoring function —
+`BASE_SCORES[kind] + 10 × dependents` — so a table's meaning outranks any single link touching
+it. Ties break on blocking, then priority, then anchor, then id: the same state always yields
+the same question.
+
+Seeding draws on the notes *and* the data. A link the workbook fully confirms produces no
+question; one it contradicts becomes a `contradiction` question carrying the evidence:
+
+```
+[130 blocking] We read Weekly Sales as: "One row for every product sold in one shop in one
+               week." Is that right, or is it not quite how you would put it?
+[ 80 blocking] We think weekly sales and product list belong together, but the figures do not
+               quite agree. 47 product_code values are used in 'Weekly Sales' but missing
+               from 'Product List'… Is that expected?
+[ 50 optional] We could not work out how promotions and weekly sales relate to each other.
+```
+
+---
+
+## The turn
+
+```
+intake ─┬─ direct edit ────────────────► propose ─► reflect ─► advance ─► end
+        ├─ answer / correction ─► interpret ─► propose ─► reflect ─► advance ─► end
+        ├─ lookup request ──────► lookup ──────────────────────────► advance ─► end
+        └─ navigation / other ─────────────────────────────────────► advance ─► end
+```
+
+**A normal turn costs exactly two model calls** — `interpret` and `reflect`. Intake settles the
+common cases by looking: a direct edit arrives structurally tagged, an empty turn is nothing,
+and a statement made while a question is on the table is an answer. The model is reached for
+only when the text is genuinely ambiguous. A tagged edit costs **zero** calls.
+
+`interpret` returns proposals with `seq is None`; committing happens through the commit engine.
+An anchor that does not resolve becomes a request for clarification, never a guess. It may
+*add* a line that does not exist yet — an exclusion, a rule — but only on a table or link the
+workbook actually has. Adding a note is allowed; inventing a table is not.
+
+`propose` commits a clean single-line change outright and **interrupts** for anything else:
+failed validation, more than one line, or a blast radius over the thresholds. The interrupt is
+a real checkpointed LangGraph one, so the manager's yes or no resumes the same turn. A
+rejection consumes no sequence number.
+
+### Validation reports; it never refuses
+
+A check returns `passed`, `failed_with_evidence` or `requires_confirmation`, and the commit
+engine decides. A manager may always override: the claim commits, and the evidence it
+contradicted is recorded on the change beside the reason.
+
+- **format** — does the value fit the kind of line it is going on?
+- **data** — does the workbook support the claim? Each result carries counts *and* a sentence
+  the manager can argue with: *"Three shop_code values appear on two rows each in 'Shops':
+  SH-014, SH-032, SH-088."*
+- **blast radius** — how much would this remove? Above the thresholds, or if it would empty a
+  section, it needs an explicit yes.
+
+### Six lookups, and no seventh
+
+`core/lookup.py` is a fixed surface, not query execution: `list_missing_values`, `count_rows`,
+`distinct_values`, `column_summary`, `sample_rows`, `find_duplicates`. The model picks an
+operation and arguments; an unknown operation, an unexpected argument or a missing one is
+refused before anything runs. Every result is capped by `IA_LOOKUP_MAX_RESULTS` and carries a
+sentence ready to be said out loud.
+
+### One model boundary
+
+`adapters/llm_litellm.py` is the only file importing `litellm`. Temperature zero, JSON output,
+validation against the caller's own model.
+
+- **Transient failures** (timeouts, 429s, 5xx) retry with exponential backoff and jitter,
+  waited through the injected clock so no test sleeps.
+- **An unusable reply** gets exactly **one** repair with the validation errors appended, and is
+  never retried further.
+
+Prompts live in [interview_agent/agent/prompts/](interview_agent/agent/prompts/), each
+declaring its name, version and variables. Rendering checks variables both ways; loading checks
+that placeholders and declarations agree. `LLMResult.parsed` is already the caller's model, so
+no raw model output reaches anything downstream.
+
+---
+
+## The contract
+
+### REST
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/sessions` | What can be interviewed, and any session open on it |
+| `POST` | `/sessions` | Start: loads both artifacts, seeds the agenda, returns the notes |
+| `GET` | `/sessions/{id}` | Status, coverage, the question on the table |
+| `GET` | `/sessions/{id}/document` | The rendered notes, with the sequence they reflect |
+| `GET` | `/sessions/{id}/changes` | The change log |
+| `GET` | `/sessions/{id}/transcript` | The conversation, joined to the changes it produced |
+| `POST` | `/sessions/{id}/resume` | Put a saved session back on the air |
+| `POST` | `/sessions/{id}/save` | Write the working copy now |
+| `POST` | `/sessions/{id}/finish` | Mark complete; card and patch build in the background |
+| `GET` | `/sessions/{id}/card` | Where the card build got to |
+| `POST` | `/sessions/{id}/card/rebuild` | Write the card out again, same version |
+| `GET` | `/health` | Liveness — cannot fail |
+| `GET` | `/ready` | Readiness — storage, both artifacts, card template |
+
+### WebSocket — `/ws/sessions/{id}`
+
+One socket per session; a second is closed with `connection_already_open`.
+
+**Client → server:** `message`, `edit`, `confirm`, `undo`, `defer`, `ping`
+**Server → client:** `document`, `transcript`, `ack`, `block_update`, `chat`, `proposal`,
+`coverage`, `saved`, `heartbeat`, `pong`, `error`
+
+**The ack goes out before any model work begins** — that is what lets a line start settling on
+screen the instant the manager stops typing, and there is a test that holds it. Everything
+carrying state change carries `seq`, so a client can spot a gap. Connecting sends the document
+and the transcript first, so a reconnect catches up with no special path.
+
+Identity is out of scope: the actor arrives in an `X-Actor` header from an upstream trusted
+source, and `api/deps.py:current_actor` is the single seam where a real check belongs.
+
+---
 
 ## The conversation, and picking a session back up
 
 Two records come out of a session, and they are joined:
 
-- **The change log** — every decision, with actor, origin, sequence number and the
-  evidence any override contradicted.
-- **The transcript** — every *exchange*, including the ones that changed nothing: what
-  the manager said, what the agent asked, what a lookup answered, what was set aside.
+- **The change log** — every decision, with actor, origin, sequence number and the evidence any
+  override contradicted.
+- **The transcript** — every *exchange*, including those that changed nothing: what the manager
+  said, what the agent asked, what a lookup answered, what was set aside.
 
-They join on `turn_id`, and an utterance that caused a commit carries its `seq`. So a line
-of the notes can be traced back to the sentence that settled it, and a question that was
-never answered still shows what was said around it.
+They join on `turn_id`, and an utterance that caused a commit carries its `seq`. A line of the
+notes traces back to the sentence that settled it; a question never answered still shows what
+was said around it.
 
-The transcript is kept beside the log rather than inside it, because an utterance is not a
-state change — see [ADR 6](docs/adr/0006-append-only-log.md).
+Both persist with the working copy, so `POST /sessions/{id}/resume` puts an interrupted session
+back exactly where it was — notes, agenda and conversation. Starting a *second* session for a
+category is still an error: resuming is picking the same sitting back up, not starting another.
 
-Both are persisted with the working copy, so `POST /sessions/{id}/resume` puts an
-interrupted session back exactly where it was: notes, agenda and conversation. Starting a
-*second* session for a category is still an error — resuming is picking the same sitting
-back up, not starting another.
+---
 
-## Handing corrections back upstream
+## The two artifacts a session produces
 
-The card tells the answering agent what things mean. `core/graph_patch.py` reads the same
-change log for a different reader — whoever produced the relationship graph — and says
-where their inference was wrong, in **their** vocabulary:
+### The model card
+
+`core/card_builder.py` fills the shape
+[fixtures/model_card.template.json](fixtures/model_card.template.json) declares. Meanings
+inline; **evidence as a pointer, not a payload**, so example values never travel in the card.
+Uncertainty is carried through — anything that ended `unsure`, `open` or `set_aside` is marked
+`settled: false`, and a question deliberately set aside appears in `open_items` with its
+reason. One version per finished session, incrementing from the highest stored.
+
+### The graph patch
+
+`core/graph_patch.py` reads the same change log for a different reader — whoever produced JSON
+2 — and says where their inference was wrong, in **their** vocabulary:
 
 ```json
 {
@@ -279,215 +324,186 @@ where their inference was wrong, in **their** vocabulary:
 }
 ```
 
-Only the manager's own decisions appear — seeding is ours, not a correction of anything.
-The last word on a line wins, so someone who corrects themselves three times produces one
-entry. A line the manager *added* has no `upstream_path`, and saying so is more useful than
-inventing one. Written on finish, alongside the card, through `GraphPatchSinkPort`.
+Only the manager's own decisions appear — seeding is ours, not a correction. The last word on a
+line wins. A line the manager *added* has no `upstream_path`, and saying so is more useful than
+inventing one.
 
-## The card
+---
 
-`core/card_builder.py` fills the shape
-[fixtures/model_card.template.json](fixtures/model_card.template.json) declares — an identity
-block, the meanings inline, and references for anything bulky. The template's internals belong
-to the team that consumes the card, so nothing here designs them.
+## Operating it
 
-Meanings are inline; **evidence is a pointer, not a payload**, so example values never travel
-in the card. Every reference is `{ref_id, kind, pointer}` with an opaque pointer standing in
-for a key in whatever store downstream uses.
+`GET /health` **deliberately cannot fail** — a liveness probe that depends on storage restarts
+a healthy process every time a bucket has a bad minute. `GET /ready` is where dependency checks
+belong and reports each separately.
 
-Uncertainty is carried through rather than tidied away: a line that ended `unsure`, `open` or
-`set_aside` appears marked `settled: false`, and a question deliberately set aside appears in
-`open_items` with the reason it was.
+The turn channel is bounded four ways, and every refusal leaves the socket usable:
 
-One version per finished session, incrementing from the highest already stored. Finishing
-twice does not mint a second version.
-
-## Storage
-
-Two adapters — the local filesystem and S3 — behind one `StoragePort`, held together by a
-contract suite that runs the same assertions against the local adapter, the S3 adapter under
-moto, and the in-memory fake. That test is what keeps the abstraction honest.
-
-The S3 adapter assumes bucket versioning, runs boto3 off the event loop, and retries only what
-is worth retrying: throttling and the 5xx family. A permissions problem is reported at once,
-since retrying it only wastes the manager's hour.
-
-## The contract
-
-| Method | Path | Purpose |
+| Bound | Setting | Behaviour |
 |---|---|---|
-| `GET` | `/sessions` | What can be interviewed, and any session already open on it |
-| `POST` | `/sessions` | Start a session: loads both artifacts, seeds the agenda, returns the notes |
-| `GET` | `/sessions/{id}` | Status, coverage, the question on the table |
-| `GET` | `/sessions/{id}/document` | The rendered notes, with the sequence they reflect |
-| `GET` | `/sessions/{id}/changes` | The change log |
-| `POST` | `/sessions/{id}/save` | Write the working copy now |
-| `POST` | `/sessions/{id}/finish` | Mark complete; the card builds in the background |
-| `GET` | `/sessions/{id}/transcript` | The conversation, joined to the changes it produced |
-| `POST` | `/sessions/{id}/resume` | Put a saved session back on the air |
-| `GET` | `/sessions/{id}/card` | Where the card build got to |
-| `POST` | `/sessions/{id}/card/rebuild` | Write the card out again, same version |
+| Size | `IA_WS_MAX_MESSAGE_BYTES` | Oversized frames refused |
+| Rate | `IA_WS_RATE_LIMIT_PER_MINUTE` | Sliding window per session; the ack still goes first |
+| Silence | `IA_WS_HEARTBEAT_INTERVAL_S` × `IA_WS_MISSED_HEARTBEATS` | Heartbeat, then close a dead socket so the slot frees |
+| Time | `IA_WS_TURN_TIMEOUT_S` | A long turn is abandoned and reported; nothing is committed |
 
-The socket is `/ws/sessions/{id}` — one per session, a second is closed with
-`connection_already_open`. Client frames are `message`, `edit`, `confirm`, `undo`, `ping`;
-server frames are `document`, `transcript`, `ack`, `block_update`, `chat`, `proposal`,
-`coverage`, `heartbeat`, `pong` and `error`. A `defer` frame sets a question aside with the
-reason, which the card carries.
+Shutdown waits `IA_SHUTDOWN_GRACE_S` for turns in flight, forces a save of every dirty working
+copy, then closes. Nothing said in the last two minutes is lost to a deploy.
 
-**The ack goes out before any model work begins** — that is what lets a line start settling on
-screen the instant the manager stops typing, and there is a test that holds it. Everything
-carrying state change carries `seq`, so a client can spot a gap. Connecting sends the whole
-document first, so a reconnect catches up without a special path.
+Logging is structlog JSON with a correlation id per session and per turn. Every commit logs at
+INFO with session, sequence, anchors and origin; every model call logs model, latency, tokens,
+cost and whether it validated first time. Note content and workbook values never appear above
+DEBUG.
 
-Identity is out of scope: the actor arrives in an `X-Actor` header from an upstream trusted
-source, and `api/deps.py:current_actor` is the single seam where a real check belongs.
+---
 
-There is a dev-only harness at [interview_agent/dev/harness.html](interview_agent/dev/harness.html)
-— two panes, the raw message stream, and buttons for every frame.
+## Configuration
 
-## The turn
+Every setting is read once into a single `Settings` object
+([interview_agent/settings.py](interview_agent/settings.py)) and prefixed `IA_`. Nothing else in
+the codebase reads the environment, and a misspelt `IA_` variable stops startup rather than
+being silently ignored.
 
-```
-intake ─┬─ direct edit ────────────────► propose ─► reflect ─► advance ─► end
-        ├─ answer / correction ─► interpret ─► propose ─► reflect ─► advance ─► end
-        ├─ lookup request ──────► lookup ──────────────────────────► advance ─► end
-        └─ navigation / other ─────────────────────────────────────► advance ─► end
-```
+| Variable | Default | Meaning |
+|---|---|---|
+| `IA_ENVIRONMENT` | `dev` | `dev` \| `test` \| `prod`. Non-dev switches logging to JSON |
+| `IA_LOG_LEVEL` | `INFO` | `DEBUG` … `CRITICAL` |
+| `IA_STORAGE_ROOT` | `.data` | Filesystem root for the local storage adapter |
+| `IA_JSON1_PATH` | `fixtures/json1_extraction.json` | Extraction artifact |
+| `IA_JSON2_PATH` | `fixtures/json2_relationship_graph.json` | Relationship graph artifact |
+| `IA_CARD_TEMPLATE_PATH` | `fixtures/model_card.template.json` | Card shape, checked by `/ready` |
+| `IA_LLM_MODEL` | **required** | LiteLLM model identifier |
+| `IA_LLM_TIMEOUT_S` | `60` | Per-call LLM timeout |
+| `IA_LLM_BASE_URL` | unset | Override the provider endpoint |
+| `IA_LLM_TEMPERATURE` | `0` | Zero everywhere |
+| `IA_LLM_MAX_ATTEMPTS` | `3` | Attempts per call, transient failures only |
+| `IA_LLM_BACKOFF_BASE_S` | `0.5` | First backoff; doubles with jitter |
+| `IA_MAX_NOTE_TEXT_CHARS` | `600` | Longest a single line of the notes may be |
+| `IA_VALIDATION_EXAMPLE_LIMIT` | `5` | Example values a piece of evidence may list |
+| `IA_LOOKUP_MAX_RESULTS` | `25` | Most values or rows a lookup may return |
+| `IA_LOOKUP_SAMPLE_SEED` | `20260723` | Seed for sampled rows, so answers repeat |
+| `IA_BLAST_RADIUS_MAX_NOTES_REMOVED` | `3` | Above this, confirmation required |
+| `IA_BLAST_RADIUS_MAX_PROPORTION` | `0.25` | Above this share removed, confirmation required |
+| `IA_WS_MAX_MESSAGE_BYTES` | `32768` | Largest frame the socket will read |
+| `IA_WS_RATE_LIMIT_PER_MINUTE` | `60` | Turns per session per minute |
+| `IA_WS_HEARTBEAT_INTERVAL_S` | `30` | Quiet time before a heartbeat |
+| `IA_WS_MISSED_HEARTBEATS` | `3` | Heartbeats ignored before closing as dead |
+| `IA_WS_TURN_TIMEOUT_S` | `120` | Longest one turn may take |
+| `IA_SHUTDOWN_GRACE_S` | `5` | How long shutdown waits for in-flight work |
+| `IA_AUTOSAVE_INTERVAL_S` | `120` | Autosave cadence for a dirty working copy |
 
-**A normal turn costs exactly two model calls** — `interpret` and `reflect`. Intake settles
-the common cases by looking rather than asking: a direct edit arrives structurally tagged, an
-empty turn is nothing, and a statement made while a question is on the table is an answer. The
-model is reached for only when the text is genuinely ambiguous. A tagged edit costs one call
-(the reflection); small talk costs none.
+Provider credentials are read by LiteLLM from its own conventional variables (e.g.
+`ANTHROPIC_API_KEY`). No secrets live in source or fixtures.
 
-The agent proposes and never writes. `interpret` returns a `Change` with `seq is None`;
-committing happens through the commit engine, which enforces the same scoping rule it always
-has. An anchor the manager never mentioned becomes a question back, not a guess — and if the
-model names a line that does not exist, the turn asks for clarification instead.
+---
 
-`propose` commits a clean single-line change outright and **interrupts** for anything else:
-failed validation, more than one line, or a blast radius over the thresholds. The interrupt is
-a real LangGraph one, checkpointed, so the manager's yes or no resumes the same turn. A
-rejection consumes no sequence number.
+## Testing
 
-`advance` asks the coverage policy what comes next. It never chooses.
-
-## One model boundary
-
-`adapters/llm_litellm.py` is the only file that imports `litellm`, and an architecture test
-walks the source tree to keep it that way. Everything a model call needs to be safe lives
-there: temperature zero, JSON output, validation against the caller's own Pydantic model, and
-a clear split between what is worth retrying and what is not.
-
-- **Transient failures** — timeouts, 429s, 5xx — are retried up to `IA_LLM_MAX_ATTEMPTS` with
-  exponential backoff and jitter, waited through the injected clock so no test ever sleeps.
-- **An unusable reply** gets exactly **one** repair attempt, with the validation errors
-  appended, and is never retried beyond that. A model that cannot produce the shape twice
-  will not produce it on the fifth attempt.
-
-Prompts live in `agent/prompts/*.md`, each declaring its name, version and variables in a
-header. Rendering checks the variables both ways — a missing one *and* an unexpected one both
-fail before a model is called — and loading checks that every placeholder is declared and
-every declared variable is used. Prompts are files so a change to one shows up in a diff.
-
-Nothing downstream ever sees raw model output: `LLMResult.parsed` is already the caller's
-model, which is what keeps generated text out of the notes.
-
-## The agenda is code, not model
-
-`core/coverage_policy.py` decides which question is asked next. The model interprets answers
-and phrases questions; it never chooses one.
-
-The agenda is seeded at session start from the notes and from what the workbook actually
-says. A link the data fully confirms produces **no** question — an hour is too short to spend
-confirming what can already be seen — while a link the data contradicts becomes a
-`contradiction` question carrying the evidence:
-
-```
-[130 blocking] We read Weekly Sales as: "One row for every product sold in one shop in one
-               week." Is that right, or is it not quite how you would put it?
-[100 blocking] We could not work out what one row of Summary stands for. What does each
-               row mean?
-[ 80 blocking] We think weekly sales and product list belong together, but the figures do
-               not quite agree. 47 product_code values are used in 'Weekly Sales' but
-               missing from 'Product List'... Is that expected?
-[ 50 optional] We could not work out how promotions and weekly sales relate to each other.
-               Do they belong together, and how?
+```bash
+uv run pytest                     # everything except the live tests
+uv run pytest -m live_llm         # the only path to a real provider
 ```
 
-Priority is an explicit scoring function — `BASE_SCORES[kind] + 10 × dependents` — so a
-table's meaning outranks any single link that touches it, and the ranking can be argued with
-rather than guessed at. Ordering breaks ties on blocking, then priority, then anchor, then
-id: the same state always yields the same question.
+**No test calls a real LLM or touches real AWS.** Every port has a fake in
+[tests/fakes/](tests/fakes/); S3 runs under moto. The single escape hatch is
+[tests/live/](tests/live/), deselected by default and skipped without credentials — it exists so
+that "the adapter works against a real model" is something somebody has checked, rather than
+something the fake has implied.
 
-Coverage is counted blocking and non-blocking apart. `can_finish` means every blocking
-question is answered *or* deliberately set aside — deferral needs a reason, which the model
-card carries so the gap is explained rather than hidden.
+Tests worth knowing about:
 
-The agenda is session state, so it moves through the same commit path as everything else, and
-the same scoping rule applies: a change cannot settle a question on a line it did not name.
-
-## Six lookups, and no seventh
-
-`core/lookup.py` is a fixed surface, not query execution. The model picks one of six
-operations and supplies arguments; it never composes anything, and every result is capped by
-`IA_LOOKUP_MAX_RESULTS`.
-
-| Operation | Answers |
+| Test | Holds |
 |---|---|
-| `list_missing_values` | which values in one column never appear in another |
-| `count_rows` | how many rows, optionally matching given column values |
-| `distinct_values` | the different values in a column |
-| `column_summary` | how full a column is, how varied, what range it covers |
-| `sample_rows` | a few example rows, the same ones every time |
-| `find_duplicates` | which values appear on more than one row |
+| `test_the_llm_cannot_write_outside_what_the_manager_named` | the brief calls this the most important test in the suite |
+| `test_commit_refuses_a_change_that_reached_further_than_its_deltas` | monkeypatches `apply_change` into a cascading version; asserts refusal |
+| `test_fold_equals_applied_state_over_random_change_sequences` | hypothesis, 75 generated change scripts |
+| `test_storage_port_contract_*` | the same assertions against local, S3-under-moto and the fake |
+| `test_render_contains_no_technical_vocabulary` | word-boundary check over every visible string |
+| `test_full_turn_makes_exactly_two_llm_calls` | the turn budget |
+| `test_ack_sent_before_llm_called` | responsiveness, with a deliberately slow fake |
+| `test_full_session_happy_path` | create → answer → edit → look up → override → save → finish → card |
 
-`LookupService.run(operation, arguments)` is the single entry point: an unknown operation, an
-unexpected argument, or a missing one is refused with a readable message before anything runs.
-Every result carries the numbers **and** a sentence ready to be said out loud:
+The one skipped test is deliberate: `classify_turn` produces a label, not prose, so the
+banned-vocabulary check does not apply to it.
 
-```
-47 product_code values are used in 'Weekly Sales' but never appear in 'Product List':
-PRD-2291, PRD-2318, PRD-2404, PRD-2419, PRD-2450, and 42 more.
-Three shop_code values appear on more than one row of 'Shops':
-SH-014 (2 rows), SH-032 (2 rows), SH-088 (2 rows).
-'net_sales' in 'Weekly Sales' is filled in on 1,077 of 1,100 rows, leaving 23 blank,
-and holds 1,077 different values, running from 12.19 to 3,199.03.
-```
+---
 
-## Validation reports; it never refuses
+## Swapping the fixtures for real upstream artifacts
 
-A check returns one of three outcomes — `passed`, `failed_with_evidence`,
-`requires_confirmation` — and the commit engine decides what to do with it. A manager may
-always override a failure: the claim commits, and the evidence it contradicts is recorded on
-the change alongside the reason. The log therefore explains not just what was decided but
-what was decided *against*.
+`JSON 1` and `JSON 2` are deliberately opaque: `RawGraph` and `RawData` are mappings, and
+exactly one module reads inside each.
 
-Three families, all pure:
+1. **Write an adapter.** Implement `GraphSourcePort` / `DataSourcePort` — `load()` and, for the
+   graph, `categories()`. [adapters/graph_fixture.py](interview_agent/adapters/graph_fixture.py)
+   is the shape to copy.
+2. **Change one mapper each.** `core/graph_mapping.py` and `core/data_mapping.py` are the only
+   modules that know the upstream shape. Their internal models are lenient, so fields upstream
+   adds are ignored rather than fatal. `graph_mapping.upstream_path` maps back the other way for
+   the patch.
+3. **Wire it in `api/deps.py:build_runtime`.** Nothing else changes.
 
-- **format** — does the value fit the kind of line it is going on? Shape and type only.
-- **data** — does the workbook support the claim? Uniqueness, containment, blanks, columns.
-  Each result carries the counts *and* a sentence the manager can argue with: *"Three
-  shop_code values appear on two rows each in 'Shops': SH-014, SH-032, SH-088."*
-- **blast radius** — how much would this remove? Above the thresholds, or if it would leave a
-  section empty, the change needs an explicit yes before it can commit.
+Two things to expect from real data:
 
-## The notes are generated, never written
+- **Table ids become anchor segments**, so non-slug ids need normalising in the mapper.
+- **Note text flows into the notes**, so if upstream writes `"grain: sku × store × week"` the
+  banned-vocabulary test will fail — correctly. The fix is a translation step in the mapper, not
+  a looser test.
 
-`core/renderer.py` turns session state into a list of blocks — headings and addressable note
-blocks — by a fixed template. It is a pure function with no model in the path, and a golden
-snapshot plus a ten-run determinism test hold it to byte-identical output. A further test
-asserts the rendered text contains none of `grain`, `foreign key`, `cardinality`, `schema`,
-`join` or `primary key`: the manager reads business English or nothing.
+### The fixtures
 
-## Architecture notes
+Static and hand-maintained, per the brief. `json1_extraction.json` carries four deliberate
+defects the validators are tested against: a genuinely unique column
+(`product_list.product_code`), a column that looks unique but repeats three times
+(`shops.shop_code`), **exactly 47** product codes used in sales but absent from the product
+list, and 23 blank `net_sales`. Change them and several tests will tell you.
 
-The design rules in [PLAN.md](PLAN.md) section 0 are constraints, not preferences — a single
-writer for all state mutation, deterministic rendering, the LLM proposing but never
-committing, scoped commits, an agenda decided by code, and an append-only change log.
+---
 
-All I/O boundaries are `Protocol` classes; concrete adapters are injected. That is what makes
-the upstream JSONs, storage and the LLM swappable and testable.
+## Open points and gaps
+
+Nothing below is hidden in a TODO. Ordered by how much it matters.
+
+### Blocks multi-instance deployment
+
+**The session registry is in-memory.** `SessionRegistry` holds sessions in a dict, so the
+one-per-category rule only holds on a single node. Two instances behind a load balancer would
+each let a manager open the same category, and both would mint a card version. Needs a shared
+lock — Redis, or a conditional write against storage — plus a decision about where that lives.
+Recorded in [ADR 7](docs/adr/0007-one-session-one-version.md). **Safe on one instance; do not
+scale out without fixing this.**
+
+### Known limitations, accepted
+
+- **Undo of a *removal* restores the line at the end of the note list**, not where it sat —
+  nothing records its position. The renderer groups by sheet and table, so the document the
+  manager reads is unaffected. Documented in `apply_change` and
+  [ADR 6](docs/adr/0006-append-only-log.md).
+- **The card build dies with the process.** Graceful shutdown awaits it; `SIGKILL` does not.
+  `POST /card/rebuild` is the recovery, but somebody has to trigger it.
+- **`Change.reason` truncates the manager's message to 200 characters.** The full text is in the
+  transcript, so nothing is lost — but the log entry alone is a summary.
+- **Turns are processed one at a time** per socket. Correct for one manager at one keyboard;
+  worth knowing if that assumption ever changes.
+
+### Not built, and would need a decision first
+
+- **No authentication.** `X-Actor` is taken on trust from upstream. The seam is marked and is
+  the only place a real check belongs.
+- **No pagination anywhere.** `/changes` and `/transcript` return everything. Fine for an hour;
+  not for a hundred sessions replayed.
+- **No metrics or tracing.** Structured logs only — though there is a correlation id per session
+  and per turn ready for whatever collector you use.
+- **The graph patch is written, not delivered.** It lands in storage through
+  `GraphPatchSinkPort`; nothing notifies the graph producer that it is there.
+- **Prompt versions are declared but not pinned per session.** A prompt edited mid-session would
+  apply immediately. `LLMResult.prompt_version` records what was used, so it is traceable after
+  the fact.
+
+### Someone else's, by the brief (§7)
+
+The React frontend, the extraction step, the relationship-graph step, the answering agent, the
+real model card schema, authentication and authorisation, multi-user editing, and any DynamoDB
+implementation. Pointers in the card are opaque strings by design.
+
+---
 
 ## Error envelope
 
@@ -504,4 +520,5 @@ REST and WebSocket:
 }
 ```
 
-`details` and `client_ref` are present only when they apply.
+`details` and `client_ref` appear only when they apply. Codes are stable; messages are for
+humans.

@@ -217,3 +217,60 @@ async def test_a_failed_save_does_not_end_the_session(
     assert storage.save_count == 1
     assert working_copy.dirty is False
     await autosave.stop(final_save=False)
+
+
+async def test_a_listener_is_told_when_a_save_lands(
+    autosave: AutosaveTask, engine: CommitEngine
+) -> None:
+    told: list[tuple[object, int]] = []
+
+    async def listener(at: object, seq: int) -> None:
+        told.append((at, seq))
+
+    autosave.listen(listener)
+    _commit(engine, "One row per product, shop and week.")
+
+    await autosave.save_if_dirty()
+
+    assert [seq for _, seq in told] == [1]
+
+
+async def test_a_listener_that_stops_listening_is_not_told(
+    autosave: AutosaveTask, engine: CommitEngine
+) -> None:
+    told: list[int] = []
+
+    async def listener(_at: object, seq: int) -> None:
+        told.append(seq)
+
+    autosave.listen(listener)
+    autosave.stop_listening(listener)
+    _commit(engine, "One row per product, shop and week.")
+
+    await autosave.save_if_dirty()
+
+    assert told == []
+
+
+async def test_removing_a_listener_that_was_never_added_is_harmless(
+    autosave: AutosaveTask,
+) -> None:
+    async def stranger(_at: object, _seq: int) -> None:
+        raise AssertionError("never called")
+
+    autosave.stop_listening(stranger)
+
+
+async def test_a_failing_listener_does_not_fail_the_save(
+    autosave: AutosaveTask, engine: CommitEngine, working_copy: WorkingCopy
+) -> None:
+    """A closed socket must not stop the work being written."""
+
+    async def broken(_at: object, _seq: int) -> None:
+        raise RuntimeError("the socket went away")
+
+    autosave.listen(broken)
+    _commit(engine, "One row per product, shop and week.")
+
+    assert await autosave.save_if_dirty() is True
+    assert working_copy.dirty is False

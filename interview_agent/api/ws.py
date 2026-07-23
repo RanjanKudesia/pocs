@@ -37,6 +37,7 @@ from interview_agent.api.schemas import (
     ServerHeartbeat,
     ServerPong,
     ServerProposal,
+    ServerSaved,
     ServerTranscript,
 )
 from interview_agent.core.coverage_policy import coverage, mark_deferred, next_question
@@ -161,6 +162,11 @@ class SessionChannel:
         self._turn_timeout_s = turn_timeout_s
         self._limiter = RateLimiter(per_minute=rate_limit_per_minute, clock=clock or SystemClock())
         self._in_flight = 0
+
+    async def announce_saved(self, at: datetime, seq: int) -> None:
+        """Tell the client its work is safely written."""
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await self._send(ServerSaved(at=at, seq=seq))
 
     async def run(self) -> None:
         """Send the document, then answer whatever arrives until the socket closes."""
@@ -653,12 +659,14 @@ async def session_socket(socket: WebSocket, session_id: str) -> None:
         clock=runtime.clock,
     )
     socket.app.state.channels[session_id] = channel
+    session.active.autosave.listen(channel.announce_saved)
 
     try:
         await channel.run()
     except WebSocketDisconnect:  # pragma: no cover — the client vanished mid-send
         log.info("socket.dropped", session_id=session_id)
     finally:
+        session.active.autosave.stop_listening(channel.announce_saved)
         socket.app.state.channels.pop(session_id, None)
         connections.release(session_id)
         await session.active.autosave.stop()

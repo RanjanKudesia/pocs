@@ -1,4 +1,9 @@
-"""The filesystem storage adapter, and the contract every adapter must satisfy."""
+"""The contract every storage adapter must satisfy, plus the filesystem one's own edges.
+
+The parametrised suite runs against the local adapter, S3 under moto, and the in-memory
+fake. It is the test that keeps the port honest: an adapter that behaves differently
+from the others fails here rather than in production.
+"""
 
 from __future__ import annotations
 
@@ -125,7 +130,7 @@ async def test_local_storage_leaves_no_temporary_file_behind(tmp_path: Path) -> 
 
     await storage.save("sessions/sess-1", DOCUMENT)
 
-    assert list(tmp_path.rglob("*.tmp")) == []  # noqa: ASYNC240 — inspecting a test directory
+    assert list(tmp_path.rglob("*.tmp")) == []
 
 
 async def test_local_storage_rejects_a_key_that_escapes_the_root(tmp_path: Path) -> None:

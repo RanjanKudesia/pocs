@@ -38,6 +38,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["interview_agent"]
+# The dev harness and preview script exist for working on this repository. They are
+# not part of the service and have no business in a built artifact.
+exclude = ["interview_agent/dev"]
 
 [tool.uv]
 default-groups = []
