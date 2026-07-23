@@ -25,6 +25,11 @@ class DataChecks:
         self._data = data
         self._example_limit = example_limit
 
+    @property
+    def workbook(self) -> WorkbookData:
+        """The data these checks read. Exposed so a node can describe what is available."""
+        return self._data
+
     # --- the checks -------------------------------------------------------------
 
     def check_column_exists(self, table: str, column: str) -> ValidationResult:

@@ -19,9 +19,8 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 6 complete** — the LLM boundary: one LiteLLM adapter, prompts as versioned files,
-structured output with a single repair attempt, and a scripted fake. On top of Phases 1-5.
-No agent graph yet, no API.
+**Phase 7 complete** — the LangGraph agent: intake, interpret, lookup, propose, reflect and
+advance, wired into one turn with a confirmation gate. On top of Phases 1-6. No API yet.
 
 ## Requirements
 
@@ -162,6 +161,33 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## The turn
+
+```
+intake ─┬─ direct edit ────────────────► propose ─► reflect ─► advance ─► end
+        ├─ answer / correction ─► interpret ─► propose ─► reflect ─► advance ─► end
+        ├─ lookup request ──────► lookup ──────────────────────────► advance ─► end
+        └─ navigation / other ─────────────────────────────────────► advance ─► end
+```
+
+**A normal turn costs exactly two model calls** — `interpret` and `reflect`. Intake settles
+the common cases by looking rather than asking: a direct edit arrives structurally tagged, an
+empty turn is nothing, and a statement made while a question is on the table is an answer. The
+model is reached for only when the text is genuinely ambiguous. A tagged edit costs one call
+(the reflection); small talk costs none.
+
+The agent proposes and never writes. `interpret` returns a `Change` with `seq is None`;
+committing happens through the commit engine, which enforces the same scoping rule it always
+has. An anchor the manager never mentioned becomes a question back, not a guess — and if the
+model names a line that does not exist, the turn asks for clarification instead.
+
+`propose` commits a clean single-line change outright and **interrupts** for anything else:
+failed validation, more than one line, or a blast radius over the thresholds. The interrupt is
+a real LangGraph one, checkpointed, so the manager's yes or no resumes the same turn. A
+rejection consumes no sequence number.
+
+`advance` asks the coverage policy what comes next. It never chooses.
 
 ## One model boundary
 

@@ -9,9 +9,12 @@ import pytest
 
 from interview_agent.adapters.data_fixture import FixtureDataSource
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
+from interview_agent.agent.deps import TurnDeps
 from interview_agent.core.commit import CommitEngine
+from interview_agent.core.coverage_policy import seed_questions
 from interview_agent.core.data_mapping import WorkbookData, build_workbook_data
 from interview_agent.core.graph_mapping import build_initial_state
+from interview_agent.core.lookup import LookupService
 from interview_agent.core.validation.data import DataChecks
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.changes import NoteDelta
@@ -142,6 +145,34 @@ def engine(working_copy: WorkingCopy, clock: FakeClock) -> CommitEngine:
 def registry(storage: FakeStorage, clock: FakeClock) -> SessionRegistry:
     """A registry whose sessions autosave on a two-minute interval."""
     return SessionRegistry(storage, clock, autosave_interval_s=120)
+
+
+@pytest.fixture
+def agenda_state(beverages_state: SessionState, checks: DataChecks) -> SessionState:
+    """The fixture state with the agenda a session would start from."""
+    return beverages_state.model_copy(update={"questions": seed_questions(beverages_state, checks)})
+
+
+@pytest.fixture
+def deps(
+    session: Session,
+    agenda_state: SessionState,
+    workbook: WorkbookData,
+    checks: DataChecks,
+    llm: FakeLLM,
+    clock: FakeClock,
+) -> TurnDeps:
+    """Everything one turn needs, with every outside dependency faked."""
+    copy = WorkingCopy(session, agenda_state)
+
+    return TurnDeps(
+        working_copy=copy,
+        engine=CommitEngine(copy, clock),
+        lookups=LookupService(workbook),
+        checks=checks,
+        llm=llm,
+        clock=clock,
+    )
 
 
 def edit_text(state: SessionState, anchor: Anchor, text: str) -> NoteDelta:
