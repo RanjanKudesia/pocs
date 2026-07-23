@@ -1,0 +1,151 @@
+<!-- Dev only. Not shipped. Open with the service running to exercise the socket by hand. -->
+<meta charset="utf-8">
+<title>Interview Agent — dev harness</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; display: grid;
+         grid-template-columns: 1fr 1fr; height: 100vh; }
+  section { padding: 1rem; overflow: auto; border-right: 1px solid #ddd; }
+  h1 { font-size: 1rem; margin: 0 0 .5rem; }
+  .block { padding: .4rem .6rem; border-left: 3px solid #ccc; margin: .3rem 0; }
+  .block.confirmed { border-color: #2a7; } .block.unsure { border-color: #fa0; }
+  .block.open { border-color: #d33; } .block.set_aside { border-color: #999; }
+  .anchor { color: #888; font: 11px monospace; }
+  pre { background: #f6f6f6; padding: .5rem; white-space: pre-wrap; font-size: 11px; }
+  input, button, select { font: inherit; padding: .3rem; }
+  form { display: flex; gap: .3rem; margin: .5rem 0; flex-wrap: wrap; }
+</style>
+
+<section>
+  <h1>Notes</h1>
+  <div id="doc"></div>
+</section>
+
+<section>
+  <h1>Session</h1>
+  <form onsubmit="start(event)">
+    <input id="category" value="beverages">
+    <input id="actor" value="alex.manager">
+    <button>start</button>
+  </form>
+  <div id="status">not started</div>
+
+  <h1>Say something</h1>
+  <form onsubmit="say(event)">
+    <input id="text" size="40" placeholder="Each row is one product, in one shop, per week.">
+    <button>send</button>
+  </form>
+  <form onsubmit="edit(event)">
+    <input id="anchor" size="24" placeholder="weekly_sales.meaning">
+    <input id="value" size="24" placeholder="new wording">
+    <select id="state">
+      <option>confirmed</option><option>unsure</option>
+      <option>open</option><option>set_aside</option>
+    </select>
+    <button>edit</button>
+  </form>
+  <form onsubmit="ping(event)"><button>ping</button></form>
+
+  <h1>Stream</h1>
+  <pre id="log"></pre>
+</section>
+
+<script>
+let socket = null, sessionId = null, ref = 0, pending = null;
+
+const log = (direction, payload) => {
+  document.getElementById("log").textContent =
+    `${direction} ${JSON.stringify(payload)}\n` + document.getElementById("log").textContent;
+};
+
+const nextRef = () => `c${++ref}`;
+
+const send = (frame) => { log("→", frame); socket.send(JSON.stringify(frame)); };
+
+async function start(event) {
+  event.preventDefault();
+  const response = await fetch("/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Actor": actor.value },
+    body: JSON.stringify({ category_id: category.value }),
+  });
+  const body = await response.json();
+  if (!response.ok) { status.textContent = body.message; return; }
+
+  sessionId = body.session.session_id;
+  draw(body.document);
+  connect();
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws/sessions/${sessionId}`);
+  socket.onmessage = (event) => handle(JSON.parse(event.data));
+  socket.onclose = () => { status.textContent = "socket closed"; };
+}
+
+function handle(frame) {
+  log("←", frame);
+  if (frame.type === "document") draw(frame.document);
+  if (frame.type === "block_update") replace(frame.anchor, frame.block);
+  if (frame.type === "coverage") {
+    status.textContent =
+      `blocking ${frame.blocking.answered}/${frame.blocking.total}` +
+      ` · can finish: ${frame.can_finish}` +
+      (frame.next_question ? ` · next: ${frame.next_question.prompt_seed}` : "");
+  }
+  if (frame.type === "proposal") {
+    pending = frame.proposal_id;
+    if (confirm(`${frame.summary}\n\n${(frame.problems || []).join("\n")}\n\nCommit this?`)) {
+      send({ type: "confirm", client_ref: nextRef(), proposal_id: pending, approved: true });
+    } else {
+      send({ type: "confirm", client_ref: nextRef(), proposal_id: pending, approved: false });
+    }
+  }
+}
+
+const say = (event) => {
+  event.preventDefault();
+  send({ type: "message", client_ref: nextRef(), text: text.value });
+  text.value = "";
+};
+
+const edit = (event) => {
+  event.preventDefault();
+  send({
+    type: "edit", client_ref: nextRef(),
+    anchor: anchor.value, value: value.value, state: state.value,
+  });
+};
+
+const ping = (event) => {
+  event.preventDefault();
+  send({ type: "ping", client_ref: nextRef() });
+};
+
+function draw(document_) {
+  doc.innerHTML = "";
+  for (const block of document_.blocks) {
+    const element = window.document.createElement("div");
+    if (block.kind === "heading") {
+      element.innerHTML = `<h${block.level + 1}>${block.text}</h${block.level + 1}>`;
+    } else {
+      element.className = `block ${block.state}`;
+      element.dataset.anchor = block.anchor;
+      element.innerHTML = render(block);
+    }
+    doc.append(element);
+  }
+}
+
+const render = (block) =>
+  `<strong>${block.label}</strong>: ${block.text}` +
+  `<div>${(block.detail || []).join("<br>")}</div>` +
+  `<div class="anchor">${block.anchor}</div>`;
+
+function replace(anchor, block) {
+  const element = doc.querySelector(`[data-anchor="${anchor}"]`);
+  if (element && block && block.anchor) {
+    element.className = `block ${block.state}`;
+    element.innerHTML = render(block);
+  }
+}
+</script>

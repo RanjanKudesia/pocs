@@ -98,14 +98,14 @@ async def test_a_turn_ends_by_asking_the_policy_what_is_next(
 
 
 async def test_direct_edit_commits_without_a_model(graph: Any, llm: FakeLLM) -> None:
-    llm.queue(Reflection(line="Recorded your wording for Weekly Sales."))
-
+    """Tagged in, committed, nothing said back: a direct edit costs no model call at all."""
     result = await graph.ainvoke(
         _turn(edit=DirectEdit(anchor=WEEKLY_SALES, text=CONFIRMED_WORDING)), _config()
     )
 
     assert result["committed_seq"] == 1
-    assert llm.prompts_used == ["reflect_change"], "no interpretation is needed for a tagged edit"
+    assert llm.call_count == 0
+    assert result["chat"] is None
 
 
 # --- the confirmation gate -------------------------------------------------------

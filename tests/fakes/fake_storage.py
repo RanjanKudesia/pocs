@@ -27,6 +27,10 @@ class FakeStorage:
         self._save_delay = save_delay
         self._in_flight = 0
 
+    def set_save_delay(self, seconds: float) -> None:
+        """Make every subsequent write slow, so a caller that waits can be caught."""
+        self._save_delay = seconds
+
     async def save(self, key: str, document: StoredDocument) -> None:
         """Record and store a document, honouring the configured delay."""
         self._in_flight += 1

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from interview_agent.adapters.card_fixture import StorageCardSink
 from interview_agent.adapters.data_fixture import FixtureDataSource
 from interview_agent.adapters.graph_fixture import FixtureGraphSource
 from interview_agent.agent.deps import TurnDeps
+from interview_agent.api.runtime import Runtime
 from interview_agent.core.commit import CommitEngine
 from interview_agent.core.coverage_policy import seed_questions
 from interview_agent.core.data_mapping import WorkbookData, build_workbook_data
@@ -20,17 +24,18 @@ from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.changes import NoteDelta
 from interview_agent.domain.notes import NoteState
 from interview_agent.domain.session import Session, SessionState
+from interview_agent.main import create_app
 from interview_agent.ports.data_source import RawData
 from interview_agent.ports.graph_source import RawGraph
 from interview_agent.session.registry import SessionRegistry
 from interview_agent.session.working_copy import WorkingCopy
+from interview_agent.settings import Settings
 from tests.fakes.fake_clock import FakeClock
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.fake_storage import FakeStorage
 
-# Set before any test module imports `interview_agent.main`, which builds a module-level
-# app and therefore reads settings at import time. `.env` is deliberately ignored so a
-# developer's local file can never change what the suite sees.
+# The suite never reads a developer's `.env`; every Settings it builds is explicit or
+# comes from here.
 os.environ.setdefault("IA_ENVIRONMENT", "test")
 os.environ.setdefault("IA_LLM_MODEL", "test/fake-model")
 
@@ -173,6 +178,76 @@ def deps(
         llm=llm,
         clock=clock,
     )
+
+
+@pytest.fixture
+def card_sink(storage: FakeStorage) -> StorageCardSink:
+    """The card sink, writing through the fake storage."""
+    return StorageCardSink(storage)
+
+
+@pytest.fixture
+def api_settings() -> Settings:
+    """Settings for a test app, pointed at the fixtures this repository ships."""
+    return Settings(
+        _env_file=None,
+        environment="test",
+        llm_model="test/fake-model",
+        json1_path=FIXTURES_DIR / "json1_extraction.json",
+        json2_path=FIXTURES_DIR / "json2_relationship_graph.json",
+    )
+
+
+@pytest.fixture
+def api_runtime(
+    storage: FakeStorage,
+    clock: FakeClock,
+    llm: FakeLLM,
+    card_sink: StorageCardSink,
+    api_settings: Settings,
+) -> Runtime:
+    """A runtime wired entirely to fakes and the static fixtures."""
+    return Runtime(
+        settings=api_settings,
+        registry=SessionRegistry(
+            storage, clock, autosave_interval_s=api_settings.autosave_interval_s
+        ),
+        graph_source=FixtureGraphSource(FIXTURES_DIR / "json2_relationship_graph.json"),
+        data_source=FixtureDataSource(FIXTURES_DIR / "json1_extraction.json"),
+        storage=storage,
+        card_sink=card_sink,
+        llm=llm,
+        clock=clock,
+    )
+
+
+@pytest.fixture
+def client(api_runtime: Runtime, api_settings: Settings) -> Iterator[TestClient]:
+    """A client for the whole service, with every outside dependency faked."""
+    with TestClient(create_app(api_settings, runtime=api_runtime)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def slow_llm_client(
+    storage: FakeStorage, clock: FakeClock, card_sink: StorageCardSink, api_settings: Settings
+) -> Iterator[TestClient]:
+    """A client whose model takes a moment, so ordering can be observed."""
+    runtime = Runtime(
+        settings=api_settings,
+        registry=SessionRegistry(
+            storage, clock, autosave_interval_s=api_settings.autosave_interval_s
+        ),
+        graph_source=FixtureGraphSource(FIXTURES_DIR / "json2_relationship_graph.json"),
+        data_source=FixtureDataSource(FIXTURES_DIR / "json1_extraction.json"),
+        storage=storage,
+        card_sink=card_sink,
+        llm=FakeLLM(delay=0.2),
+        clock=clock,
+    )
+
+    with TestClient(create_app(api_settings, runtime=runtime)) as test_client:
+        yield test_client
 
 
 def edit_text(state: SessionState, anchor: Anchor, text: str) -> NoteDelta:

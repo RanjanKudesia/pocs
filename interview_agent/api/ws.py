@@ -1,0 +1,386 @@
+"""The turn channel. One socket per session, and an ack before any model work begins."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ValidationError
+
+from interview_agent.agent.state import DirectEdit, TurnState
+from interview_agent.api.runtime import Runtime, SessionRuntime
+from interview_agent.api.schemas import (
+    ClientConfirm,
+    ClientEdit,
+    ClientFrame,
+    ClientMessage,
+    ClientPing,
+    ClientUndo,
+    CoverageCountsResponse,
+    QuestionResponse,
+    ServerAck,
+    ServerBlockUpdate,
+    ServerChat,
+    ServerCoverage,
+    ServerDocument,
+    ServerError,
+    ServerPong,
+    ServerProposal,
+)
+from interview_agent.core.coverage_policy import coverage, next_question
+from interview_agent.core.renderer import NoteBlock, render
+from interview_agent.domain.anchors import Anchor
+from interview_agent.domain.session import SessionState
+from interview_agent.errors import ConnectionAlreadyOpenError, InterviewAgentError, ProtocolError
+from interview_agent.logging import bind_correlation, clear_correlation, get_logger
+
+log = get_logger(__name__)
+
+router = APIRouter(tags=["turns"])
+
+REJECT_CODE = 4409
+"""Close code for a second socket on a session that already has one."""
+
+
+class ConnectionRegister:
+    """Which sessions currently have a socket. One each, no more."""
+
+    def __init__(self) -> None:
+        """Start with nothing connected."""
+        self._open: set[str] = set()
+
+    def claim(self, session_id: str) -> None:
+        """Take the one connection slot for a session.
+
+        Raises:
+            ConnectionAlreadyOpenError: if something already holds it.
+        """
+        if session_id in self._open:
+            raise ConnectionAlreadyOpenError(
+                "This session is already open in another window.",
+                details={"session_id": session_id},
+            )
+        self._open.add(session_id)
+
+    def release(self, session_id: str) -> None:
+        """Give the slot back."""
+        self._open.discard(session_id)
+
+    def __contains__(self, session_id: object) -> bool:
+        """Whether a session currently holds a socket."""
+        return session_id in self._open
+
+
+class SessionChannel:
+    """One manager, one session, one socket, for as long as it lasts."""
+
+    def __init__(self, socket: WebSocket, runtime: Runtime, session: SessionRuntime) -> None:
+        """Bind the channel to the socket and the session it speaks for."""
+        self._socket = socket
+        self._runtime = runtime
+        self._session = session
+        self._threads: dict[str, str] = {}
+
+    async def run(self) -> None:
+        """Send the document, then answer whatever arrives until the socket closes."""
+        await self._send(ServerDocument(seq=self._seq(), document=render(self._state())))
+        await self._send_coverage()
+
+        while True:
+            try:
+                raw = await self._socket.receive_json()
+            except WebSocketDisconnect:
+                return
+
+            await self._handle(raw)
+
+    # --- one inbound frame --------------------------------------------------------
+
+    async def _handle(self, raw: object) -> None:
+        try:
+            frame = ClientFrame(frame=raw).frame
+        except ValidationError as exc:
+            await self._send_error(
+                ProtocolError(
+                    "That message is not one this session understands.",
+                    details={"problems": exc.error_count()},
+                ),
+                client_ref=_client_ref_of(raw),
+            )
+            return
+
+        if isinstance(frame, ClientPing):
+            await self._send(ServerPong(client_ref=frame.client_ref))
+            return
+
+        # Non-negotiable: the ack goes out before any work, so a line can start
+        # settling on screen the instant the manager stops typing.
+        await self._send(ServerAck(client_ref=frame.client_ref))
+
+        with _turn_context(self._session.session_id):
+            try:
+                await self._dispatch(frame)
+            except InterviewAgentError as exc:
+                await self._send_error(exc, client_ref=frame.client_ref)
+
+    async def _dispatch(
+        self, frame: ClientMessage | ClientEdit | ClientConfirm | ClientUndo
+    ) -> None:
+        if isinstance(frame, ClientMessage):
+            await self._on_message(frame)
+        elif isinstance(frame, ClientEdit):
+            await self._on_edit(frame)
+        elif isinstance(frame, ClientConfirm):
+            await self._on_confirm(frame)
+        else:
+            await self._on_undo(frame)
+
+    # --- the four things a manager can do ------------------------------------------
+
+    async def _on_message(self, frame: ClientMessage) -> None:
+        thread = self._thread_for(frame.client_ref)
+        turn = self._turn(frame.client_ref, message=frame.text)
+
+        result = await self._runtime.run_turn(self._session.session_id, turn, thread)
+        await self._report(frame.client_ref, result, thread)
+
+    async def _on_edit(self, frame: ClientEdit) -> None:
+        thread = self._thread_for(frame.client_ref)
+        turn = self._turn(
+            frame.client_ref,
+            edit=DirectEdit(anchor=Anchor.parse(frame.anchor), text=frame.value, state=frame.state),
+        )
+
+        result = await self._runtime.run_turn(self._session.session_id, turn, thread)
+        await self._report(frame.client_ref, result, thread)
+
+    async def _on_confirm(self, frame: ClientConfirm) -> None:
+        thread = self._threads.get(frame.proposal_id)
+        if thread is None:
+            raise ProtocolError(
+                "There is nothing waiting on that answer.",
+                details={"proposal_id": frame.proposal_id},
+            )
+
+        result = await self._runtime.resume_turn(
+            self._session.session_id,
+            {"approved": frame.approved, "reason": frame.reason},
+            thread,
+        )
+        self._threads.pop(frame.proposal_id, None)
+        await self._report(frame.client_ref, result, thread)
+
+    async def _on_undo(self, frame: ClientUndo) -> None:
+        before = self._state()
+        result = self._session.active.engine.undo(
+            frame.change_id, actor=self._session.active.session.actor
+        )
+
+        await self._send_blocks(_moved(before, result.state), result.seq)
+        await self._send(ServerChat(text="Put that back as it was."))
+        await self._send_coverage()
+
+    # --- what goes back ------------------------------------------------------------
+
+    async def _report(self, client_ref: str, result: TurnState, thread: str) -> None:
+        # LangGraph adds this key when a node interrupted; it is not part of our state.
+        pending = result.get("__interrupt__")
+        if pending:
+            await self._send_proposal(client_ref, pending, thread)
+            return
+
+        seq = result.get("committed_seq")
+        if seq is not None:
+            proposal = result.get("proposal")
+            anchors = tuple(proposal.change.anchors) if proposal else ()
+            await self._send_blocks(anchors, seq)
+
+        chat = result.get("chat")
+        if chat:
+            await self._send(ServerChat(text=chat, focus_anchor=result.get("focus_anchor")))
+
+        await self._send_coverage()
+
+    async def _send_proposal(self, client_ref: str, pending: object, thread: str) -> None:
+        payload = _interrupt_value(pending)
+        proposal_id = str(payload.get("proposal_id", uuid.uuid4()))
+        self._threads[proposal_id] = thread
+
+        await self._send(
+            ServerProposal(
+                client_ref=client_ref,
+                proposal_id=proposal_id,
+                summary=str(payload.get("summary", "")),
+                problems=tuple(payload.get("problems") or ()),
+                evidence={"message": payload.get("evidence_summary")}
+                if payload.get("evidence_summary")
+                else {},
+            )
+        )
+
+    async def _send_blocks(self, anchors: tuple[Anchor, ...], seq: int) -> None:
+        document = render(self._state())
+        by_anchor = {block.anchor: block for block in document.note_blocks()}
+
+        for anchor in anchors:
+            block = by_anchor.get(str(anchor))
+            await self._send(
+                ServerBlockUpdate(
+                    seq=seq,
+                    anchor=str(anchor),
+                    block=_block_payload(block),
+                    settled=True,
+                )
+            )
+
+    async def _send_coverage(self) -> None:
+        state = self._state()
+        progress = coverage(state)
+        question = next_question(state)
+
+        await self._send(
+            ServerCoverage(
+                seq=self._seq(),
+                blocking=CoverageCountsResponse(
+                    total=progress.blocking.total,
+                    answered=progress.blocking.answered,
+                    deferred=progress.blocking.deferred,
+                    open=progress.blocking.open,
+                    percent_complete=progress.blocking.percent_complete,
+                ),
+                non_blocking=CoverageCountsResponse(
+                    total=progress.non_blocking.total,
+                    answered=progress.non_blocking.answered,
+                    deferred=progress.non_blocking.deferred,
+                    open=progress.non_blocking.open,
+                    percent_complete=progress.non_blocking.percent_complete,
+                ),
+                can_finish=progress.can_finish,
+                next_question=QuestionResponse(
+                    question_id=question.question_id,
+                    anchor=str(question.anchor),
+                    kind=str(question.kind),
+                    prompt_seed=question.prompt_seed,
+                    priority=question.priority,
+                    blocking=question.blocking,
+                )
+                if question
+                else None,
+            )
+        )
+
+    async def _send_error(self, error: InterviewAgentError, *, client_ref: str | None) -> None:
+        await self._send(
+            ServerError(
+                code=error.code,
+                message=error.message,
+                details=error.details,
+                client_ref=client_ref,
+            )
+        )
+
+    async def _send(self, message: BaseModel) -> None:
+        await self._socket.send_json(message.model_dump(mode="json"))
+
+    # --- helpers -------------------------------------------------------------------
+
+    def _turn(self, client_ref: str, **fields: object) -> TurnState:
+        turn: TurnState = {
+            "session_id": self._session.session_id,
+            "turn_id": client_ref,
+            "actor": self._session.active.session.actor,
+            "message": "",
+        }
+        turn.update(fields)  # type: ignore[typeddict-item]  # keys are the caller's own
+        return turn
+
+    def _thread_for(self, client_ref: str) -> str:
+        return f"{self._session.session_id}:{client_ref}"
+
+    def _state(self) -> SessionState:
+        return self._session.active.working_copy.state
+
+    def _seq(self) -> int:
+        return self._session.active.working_copy.log.last_seq
+
+
+# --- module helpers ---------------------------------------------------------------
+
+
+def _block_payload(block: NoteBlock | None) -> dict[str, Any]:
+    return block.model_dump(mode="json") if block is not None else {"removed": True}
+
+
+def _moved(before: SessionState, after: SessionState) -> tuple[Anchor, ...]:
+    """Anchors whose note is not identical in both states."""
+    first = {note.anchor: note for note in before.notes}
+    second = {note.anchor: note for note in after.notes}
+
+    return tuple(
+        sorted(
+            (
+                anchor
+                for anchor in first.keys() | second.keys()
+                if first.get(anchor) != second.get(anchor)
+            ),
+            key=lambda anchor: anchor.sort_key,
+        )
+    )
+
+
+def _interrupt_value(pending: object) -> dict[str, Any]:
+    """Read the payload out of whatever shape LangGraph handed back."""
+    candidate = pending[0] if isinstance(pending, list | tuple) and pending else pending
+    value = getattr(candidate, "value", candidate)
+    return value if isinstance(value, dict) else {}
+
+
+def _client_ref_of(raw: object) -> str | None:
+    if isinstance(raw, dict):
+        ref = raw.get("client_ref")
+        return str(ref) if isinstance(ref, str) else None
+    return None
+
+
+@contextmanager
+def _turn_context(session_id: str) -> Iterator[None]:
+    """Bind the session and turn ids onto every log line this turn produces."""
+    bind_correlation(session_id=session_id, turn_id=str(uuid.uuid4()))
+    try:
+        yield
+    finally:
+        clear_correlation()
+
+
+# --- the route ---------------------------------------------------------------------
+
+
+@router.websocket("/ws/sessions/{session_id}")
+async def session_socket(socket: WebSocket, session_id: str) -> None:
+    """The turn channel for one session."""
+    runtime: Runtime = socket.app.state.runtime
+    connections: ConnectionRegister = socket.app.state.connections
+
+    await socket.accept()
+
+    try:
+        session = runtime.get(session_id)
+        connections.claim(session_id)
+    except InterviewAgentError as exc:
+        await socket.send_json(exc.to_envelope())
+        await socket.close(code=REJECT_CODE, reason=exc.code)
+        return
+
+    log.info("socket.opened", session_id=session_id)
+
+    try:
+        await SessionChannel(socket, runtime, session).run()
+    except WebSocketDisconnect:  # pragma: no cover — the client vanished mid-send
+        log.info("socket.dropped", session_id=session_id)
+    finally:
+        connections.release(session_id)
+        await session.active.autosave.stop()
+        log.info("socket.closed", session_id=session_id)

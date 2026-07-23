@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from interview_agent.agent.deps import TurnDeps
 from interview_agent.agent.state import TurnNode, TurnState
+from interview_agent.domain.changes import ChangeOrigin
 
 
 class Reflection(BaseModel):
@@ -23,6 +24,11 @@ def build(deps: TurnDeps) -> TurnNode:
 
         if state.get("committed_seq") is None or proposal is None:
             return {"chat": state.get("chat") or state.get("clarification")}
+
+        if proposal.change.origin is ChangeOrigin.DIRECT_EDIT:
+            # The manager wrote the words themselves. Saying them back is noise, and a
+            # tagged edit is meant to cost nothing.
+            return {"chat": None, "focus_anchor": state.get("focus_anchor")}
 
         result = await deps.llm.complete(
             prompt_name="reflect_change",

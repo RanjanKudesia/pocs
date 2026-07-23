@@ -19,8 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 7 complete** — the LangGraph agent: intake, interpret, lookup, propose, reflect and
-advance, wired into one turn with a confirmation gate. On top of Phases 1-6. No API yet.
+**Phase 8 complete** — the REST and WebSocket contract the frontend consumes, plus a dev
+harness. On top of Phases 1-7. Remaining: the real card shape and the S3 adapter (Phase 9),
+and hardening (Phase 10).
 
 ## Requirements
 
@@ -161,6 +162,34 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## The contract
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/sessions` | Start a session: loads both artifacts, seeds the agenda, returns the notes |
+| `GET` | `/sessions/{id}` | Status, coverage, the question on the table |
+| `GET` | `/sessions/{id}/document` | The rendered notes, with the sequence they reflect |
+| `GET` | `/sessions/{id}/changes` | The change log |
+| `POST` | `/sessions/{id}/save` | Write the working copy now |
+| `POST` | `/sessions/{id}/finish` | Mark complete; the card builds in the background |
+| `GET` | `/sessions/{id}/card` | Where the card build got to |
+
+The socket is `/ws/sessions/{id}` — one per session, a second is closed with
+`connection_already_open`. Client frames are `message`, `edit`, `confirm`, `undo`, `ping`;
+server frames are `document`, `ack`, `block_update`, `chat`, `proposal`, `coverage`, `pong`
+and `error`.
+
+**The ack goes out before any model work begins** — that is what lets a line start settling on
+screen the instant the manager stops typing, and there is a test that holds it. Everything
+carrying state change carries `seq`, so a client can spot a gap. Connecting sends the whole
+document first, so a reconnect catches up without a special path.
+
+Identity is out of scope: the actor arrives in an `X-Actor` header from an upstream trusted
+source, and `api/deps.py:current_actor` is the single seam where a real check belongs.
+
+There is a dev-only harness at [interview_agent/dev/harness.html](interview_agent/dev/harness.html)
+— two panes, the raw message stream, and buttons for every frame.
 
 ## The turn
 

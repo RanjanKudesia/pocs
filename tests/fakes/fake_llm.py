@@ -30,11 +30,16 @@ class FakeLLM:
     or an ``Exception`` to have it raised.
     """
 
-    def __init__(self) -> None:
-        """Start with an empty script."""
+    def __init__(self, *, delay: float = 0.0) -> None:
+        """Start with an empty script.
+
+        ``delay`` makes every call take a moment, so a test can prove that something
+        was sent to the client before any model work began.
+        """
         self.calls: list[Call] = []
         self.blocked = asyncio.Event()
         self.blocked.set()
+        self._delay = delay
         self._queue: list[BaseModel | str | Exception] = []
 
     # --- scripting ---------------------------------------------------------------
@@ -82,6 +87,8 @@ class FakeLLM:
     ) -> LLMResult[ModelT]:
         """Return the next scripted reply, recording what was asked for."""
         await self.blocked.wait()
+        if self._delay:
+            await asyncio.sleep(self._delay)
 
         rendered = prompts.load(prompt_name).render(variables)
         self.calls.append(
