@@ -19,9 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 4 complete** — the lookup surface, so the agent can answer questions about the
-workbook as well as ask them. On top of Phase 1's domain model and renderer, Phase 2's
-commit engine and session handling, and Phase 3's validation. No API, no LLM.
+**Phase 5 complete** — questions and coverage: the agenda the session works through, what
+to ask next, and when it can finish. On top of Phase 1's domain model and renderer, Phase 2's
+commit engine and session handling, Phase 3's validation and Phase 4's lookups. No API, no LLM.
 
 ## Requirements
 
@@ -162,6 +162,40 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## The agenda is code, not model
+
+`core/coverage_policy.py` decides which question is asked next. The model interprets answers
+and phrases questions; it never chooses one.
+
+The agenda is seeded at session start from the notes and from what the workbook actually
+says. A link the data fully confirms produces **no** question — an hour is too short to spend
+confirming what can already be seen — while a link the data contradicts becomes a
+`contradiction` question carrying the evidence:
+
+```
+[130 blocking] We read Weekly Sales as: "One row for every product sold in one shop in one
+               week." Is that right, or is it not quite how you would put it?
+[100 blocking] We could not work out what one row of Summary stands for. What does each
+               row mean?
+[ 80 blocking] We think weekly sales and product list belong together, but the figures do
+               not quite agree. 47 product_code values are used in 'Weekly Sales' but
+               missing from 'Product List'... Is that expected?
+[ 50 optional] We could not work out how promotions and weekly sales relate to each other.
+               Do they belong together, and how?
+```
+
+Priority is an explicit scoring function — `BASE_SCORES[kind] + 10 × dependents` — so a
+table's meaning outranks any single link that touches it, and the ranking can be argued with
+rather than guessed at. Ordering breaks ties on blocking, then priority, then anchor, then
+id: the same state always yields the same question.
+
+Coverage is counted blocking and non-blocking apart. `can_finish` means every blocking
+question is answered *or* deliberately set aside — deferral needs a reason, which the model
+card carries so the gap is explained rather than hidden.
+
+The agenda is session state, so it moves through the same commit path as everything else, and
+the same scoping rule applies: a change cannot settle a question on a line it did not name.
 
 ## Six lookups, and no seventh
 

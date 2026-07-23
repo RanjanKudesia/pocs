@@ -162,6 +162,8 @@ def _build_outline(document: _RawGraphDocument) -> WorkbookOutline:
             name=relationship.name,
             from_table=str(relationship.from_.get("table") or ""),
             to_table=str(relationship.to.get("table") or ""),
+            from_column=relationship.from_.get("column"),
+            to_column=relationship.to.get("column"),
         )
         for relationship in document.relationships
     )

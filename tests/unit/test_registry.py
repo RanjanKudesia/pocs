@@ -22,7 +22,8 @@ def test_create_returns_an_active_session(
     assert active.session.status is SessionStatus.ACTIVE
     assert active.session.category_id == "beverages"
     assert active.session.actor == "alex.manager"
-    assert active.working_copy.state == beverages_state
+    assert active.working_copy.state.notes == beverages_state.notes
+    assert active.working_copy.state.questions, "the agenda is seeded at session start"
     assert len(registry) == 1
 
 

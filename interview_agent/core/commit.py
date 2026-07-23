@@ -17,8 +17,15 @@ from interview_agent.core.validation.blast_radius import (
     check_blast_radius,
 )
 from interview_agent.domain.anchors import Anchor
-from interview_agent.domain.changes import Change, ChangeOrigin, NoteDelta, apply_change
+from interview_agent.domain.changes import (
+    Change,
+    ChangeOrigin,
+    NoteDelta,
+    QuestionDelta,
+    apply_change,
+)
 from interview_agent.domain.evidence import Evidence
+from interview_agent.domain.questions import Question
 from interview_agent.domain.session import SessionState
 from interview_agent.errors import CommitError, ConfirmationRequiredError, UnscopedChangeError
 from interview_agent.logging import get_logger
@@ -109,7 +116,8 @@ class CommitEngine:
         self,
         *,
         anchors: tuple[Anchor, ...],
-        deltas: tuple[NoteDelta, ...],
+        deltas: tuple[NoteDelta, ...] = (),
+        question_deltas: tuple[QuestionDelta, ...] = (),
         origin: ChangeOrigin,
         actor: str,
         reason: str = "",
@@ -128,6 +136,7 @@ class CommitEngine:
             created_at=self._clock.now(),
             anchors=anchors,
             deltas=deltas,
+            question_deltas=question_deltas,
             reason=reason,
             confirmed_by_manager=confirmed_by_manager,
             override_reason=override.reason if override else None,
@@ -216,9 +225,9 @@ class CommitEngine:
     def _problems_with(self, change: Change) -> list[str]:
         problems: list[str] = []
 
-        if not change.deltas:
+        if change.is_empty():
             problems.append("This change would not alter anything.")
-        if all(delta.is_noop() for delta in change.deltas) and change.deltas:
+        elif change.alters_nothing():
             problems.append("This change would leave every line exactly as it is.")
         if any(delta.before is None and delta.after is None for delta in change.deltas):
             problems.append("A change must say what a line should become, or that it goes.")
@@ -302,12 +311,29 @@ class CommitEngine:
 
 
 def _differing_anchors(before: SessionState, after: SessionState) -> frozenset[Anchor]:
-    """Every anchor whose note is not identical in both states."""
+    """Every anchor whose note or questions are not identical in both states."""
     before_notes = {note.anchor: note for note in before.notes}
     after_notes = {note.anchor: note for note in after.notes}
 
-    return frozenset(
+    moved = {
         anchor
         for anchor in before_notes.keys() | after_notes.keys()
         if before_notes.get(anchor) != after_notes.get(anchor)
-    )
+    }
+
+    before_questions = _questions_by_anchor(before)
+    after_questions = _questions_by_anchor(after)
+    moved |= {
+        anchor
+        for anchor in before_questions.keys() | after_questions.keys()
+        if before_questions.get(anchor, ()) != after_questions.get(anchor, ())
+    }
+
+    return frozenset(moved)
+
+
+def _questions_by_anchor(state: SessionState) -> dict[Anchor, tuple[Question, ...]]:
+    grouped: dict[Anchor, list[Question]] = {}
+    for question in state.questions:
+        grouped.setdefault(question.anchor, []).append(question)
+    return {anchor: tuple(questions) for anchor, questions in grouped.items()}

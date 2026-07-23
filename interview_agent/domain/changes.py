@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.evidence import Evidence
 from interview_agent.domain.notes import Note
+from interview_agent.domain.questions import Question
 from interview_agent.domain.session import SessionState
 
 
@@ -41,6 +42,32 @@ class NoteDelta(BaseModel, frozen=True):
         return self.before == self.after
 
 
+class QuestionDelta(BaseModel, frozen=True):
+    """What one question looked like before and after.
+
+    Carries the anchor it hangs off so the same scoping rule covers the agenda: a
+    change may only touch the questions belonging to lines it named.
+    """
+
+    question_id: str
+    anchor: Anchor
+    before: Question | None = None
+    after: Question | None = None
+
+    def inverse(self) -> QuestionDelta:
+        """The delta that undoes this one."""
+        return QuestionDelta(
+            question_id=self.question_id,
+            anchor=self.anchor,
+            before=self.after,
+            after=self.before,
+        )
+
+    def is_noop(self) -> bool:
+        """Whether this delta would leave the question exactly as it found it."""
+        return self.before == self.after
+
+
 class Change(BaseModel, frozen=True):
     """One unit of intent, scoped to the anchors it names.
 
@@ -55,6 +82,7 @@ class Change(BaseModel, frozen=True):
     created_at: datetime
     anchors: tuple[Anchor, ...] = Field(description="The scope this change declares.")
     deltas: tuple[NoteDelta, ...] = ()
+    question_deltas: tuple[QuestionDelta, ...] = ()
     reason: str = ""
     seq: int | None = Field(default=None, ge=1, description="Assigned at commit, never reused.")
     inverse_of: str | None = Field(
@@ -75,8 +103,20 @@ class Change(BaseModel, frozen=True):
     )
 
     def touched_anchors(self) -> frozenset[Anchor]:
-        """Every anchor this change's deltas actually reach."""
-        return frozenset(delta.anchor for delta in self.deltas)
+        """Every anchor this change's deltas actually reach, notes and agenda alike."""
+        return frozenset(delta.anchor for delta in self.deltas) | frozenset(
+            delta.anchor for delta in self.question_deltas
+        )
+
+    def is_empty(self) -> bool:
+        """Whether this change would alter nothing at all."""
+        return not self.deltas and not self.question_deltas
+
+    def alters_nothing(self) -> bool:
+        """Whether every delta it carries would leave things exactly as they are."""
+        return all(delta.is_noop() for delta in self.deltas) and all(
+            delta.is_noop() for delta in self.question_deltas
+        )
 
     def undeclared_anchors(self) -> frozenset[Anchor]:
         """Anchors the deltas touch that the change did not name."""
@@ -91,6 +131,7 @@ class Change(BaseModel, frozen=True):
             created_at=created_at,
             anchors=self.anchors,
             deltas=tuple(delta.inverse() for delta in self.deltas),
+            question_deltas=tuple(delta.inverse() for delta in self.question_deltas),
             reason=f"Undo of {self.change_id}.",
             inverse_of=self.change_id,
             confirmed_by_manager=True,
@@ -108,25 +149,58 @@ def apply_change(state: SessionState, change: Change) -> SessionState:
     than where it sat, since nothing records its position. The renderer groups by
     sheet and table, so the document the manager reads is unaffected.
     """
-    notes = list(state.notes)
-    position = {note.anchor: index for index, note in enumerate(notes)}
+    return state.model_copy(
+        update={
+            "notes": _apply_notes(state.notes, change.deltas),
+            "questions": _apply_questions(state.questions, change.question_deltas),
+        }
+    )
 
-    for delta in change.deltas:
+
+def _apply_notes(notes: tuple[Note, ...], deltas: tuple[NoteDelta, ...]) -> tuple[Note, ...]:
+    working = list(notes)
+    position = {note.anchor: index for index, note in enumerate(working)}
+
+    for delta in deltas:
         index = position.get(delta.anchor)
 
         if delta.after is None:
             if index is not None:
-                notes.pop(index)
-                position = {note.anchor: i for i, note in enumerate(notes)}
+                working.pop(index)
+                position = {note.anchor: i for i, note in enumerate(working)}
             continue
 
         if index is None:
-            position[delta.after.anchor] = len(notes)
-            notes.append(delta.after)
+            position[delta.after.anchor] = len(working)
+            working.append(delta.after)
         else:
-            notes[index] = delta.after
+            working[index] = delta.after
 
-    return state.model_copy(update={"notes": tuple(notes)})
+    return tuple(working)
+
+
+def _apply_questions(
+    questions: tuple[Question, ...], deltas: tuple[QuestionDelta, ...]
+) -> tuple[Question, ...]:
+    working = list(questions)
+    position = {question.question_id: index for index, question in enumerate(working)}
+
+    for delta in deltas:
+        index = position.get(delta.question_id)
+
+        if delta.after is None:
+            if index is not None:
+                working.pop(index)
+                position = {q.question_id: i for i, q in enumerate(working)}
+            continue
+
+        if index is None:
+            position[delta.after.question_id] = len(working)
+            working.append(delta.after)
+        else:
+            working[index] = delta.after
+
+    return tuple(working)
 
 
 class ChangeLog:

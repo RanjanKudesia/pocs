@@ -86,7 +86,7 @@ ignore = [
 [tool.ruff.lint.pylint]
 # The rule guards against positional-argument confusion; our wide signatures are
 # entirely keyword-only, where that confusion cannot arise.
-max-args = 8
+max-args = 10
 
 [tool.ruff.lint.isort]
 known-first-party = ["interview_agent", "tests"]

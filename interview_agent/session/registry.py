@@ -6,10 +6,12 @@ import uuid
 from dataclasses import dataclass
 
 from interview_agent.core.commit import CommitEngine
+from interview_agent.core.coverage_policy import seed_questions
 from interview_agent.core.validation.blast_radius import (
     DEFAULT_MAX_NOTES_REMOVED,
     DEFAULT_MAX_PROPORTION,
 )
+from interview_agent.core.validation.data import DataChecks
 from interview_agent.domain.session import Session, SessionState, SessionStatus
 from interview_agent.errors import SessionAlreadyActiveError, SessionNotFoundError
 from interview_agent.logging import get_logger
@@ -74,8 +76,17 @@ class SessionRegistry:
         """Every running session's id, in the order they were started."""
         return tuple(self._by_id)
 
-    def create(self, initial_state: SessionState, *, actor: str) -> ActiveSession:
+    def create(
+        self,
+        initial_state: SessionState,
+        *,
+        actor: str,
+        checks: DataChecks | None = None,
+    ) -> ActiveSession:
         """Start a session for the category ``initial_state`` describes.
+
+        The agenda is seeded here, from the notes and from what the workbook says, so
+        a session begins knowing what it needs to ask.
 
         Raises:
             SessionAlreadyActiveError: if that category already has one open.
@@ -98,7 +109,10 @@ class SessionRegistry:
             status=SessionStatus.ACTIVE,
             started_at=self._clock.now(),
         )
-        working_copy = WorkingCopy(session, initial_state)
+        seeded = initial_state.model_copy(
+            update={"questions": seed_questions(initial_state, checks)}
+        )
+        working_copy = WorkingCopy(session, seeded)
         active = ActiveSession(
             working_copy=working_copy,
             engine=CommitEngine(
@@ -122,7 +136,8 @@ class SessionRegistry:
             "session.created",
             session_id=session.session_id,
             category_id=category_id,
-            notes=len(initial_state.notes),
+            notes=len(seeded.notes),
+            questions=len(seeded.questions),
         )
         return active
 

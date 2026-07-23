@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.notes import Note
+from interview_agent.domain.questions import Question
 
 
 class TableOutline(BaseModel, frozen=True):
@@ -27,12 +28,23 @@ class SheetOutline(BaseModel, frozen=True):
 
 
 class RelationshipOutline(BaseModel, frozen=True):
-    """One inferred link between two tables. Structure only, no meaning."""
+    """One inferred link between two tables. Structure only, no meaning.
+
+    The columns are carried so the data checks can test the link without reaching
+    back into the upstream graph.
+    """
 
     relationship_id: str
     name: str
     from_table: str
     to_table: str
+    from_column: str | None = None
+    to_column: str | None = None
+
+    @property
+    def has_shared_column(self) -> bool:
+        """Whether upstream found a column on both sides to compare."""
+        return bool(self.from_column and self.to_column)
 
 
 class WorkbookOutline(BaseModel, frozen=True):
@@ -65,6 +77,10 @@ class SessionState(BaseModel, frozen=True):
         default=(),
         description="Ordered; the renderer groups them but never reorders within a group.",
     )
+    questions: tuple[Question, ...] = Field(
+        default=(),
+        description="The agenda. State, not a fixed script: it may grow mid-session.",
+    )
 
     def note_for(self, anchor: Anchor) -> Note | None:
         """Return the note at ``anchor``, or None if nothing is recorded there."""
@@ -80,6 +96,17 @@ class SessionState(BaseModel, frozen=True):
     def has_anchor(self, anchor: Anchor) -> bool:
         """Whether anything is recorded at ``anchor``."""
         return self.note_for(anchor) is not None
+
+    def question(self, question_id: str) -> Question | None:
+        """Return the question with that id, or None."""
+        for question in self.questions:
+            if question.question_id == question_id:
+                return question
+        return None
+
+    def questions_for(self, anchor: Anchor) -> tuple[Question, ...]:
+        """Every question hanging off one line, in agenda order."""
+        return tuple(question for question in self.questions if question.anchor == anchor)
 
 
 class SessionStatus(StrEnum):
