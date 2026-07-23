@@ -194,6 +194,13 @@ class RateLimitedError(ProtocolError):
     status = HTTPStatus.TOO_MANY_REQUESTS
 
 
+class TurnTimedOutError(ProtocolError):
+    """A turn took longer than the channel will wait for it."""
+
+    code = "turn_timed_out"
+    status = HTTPStatus.GATEWAY_TIMEOUT
+
+
 class NotReadyError(InterviewAgentError):
     """A dependency the service needs is not answering."""
 

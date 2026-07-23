@@ -9,6 +9,7 @@ deliberately set aside carries the reason it was.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 
 from pydantic import BaseModel, Field
@@ -81,6 +82,21 @@ class CardDocument(BaseModel, frozen=True):
     def unsettled_meanings(self) -> tuple[CardMeaning, ...]:
         """Everything that ended uncertain, still carried."""
         return tuple(meaning for meaning in self.meanings if not meaning.settled)
+
+
+TEMPLATE_KEYS = frozenset({"identity", "meanings", "references", "open_items"})
+"""What the template declares the card must have. Checked against the template on start."""
+
+
+def template_matches(template: Mapping[str, object]) -> bool:
+    """Whether a template file still describes the card this builder produces.
+
+    The template belongs to the team that consumes the card. If they change its shape
+    and we do not, the readiness probe says so rather than the mismatch being found
+    months later by whoever reads the card.
+    """
+    declared = {key for key in template if not key.startswith("_")}
+    return declared >= TEMPLATE_KEYS
 
 
 def build_card(state: SessionState, *, version: int, created_at: datetime) -> CardDocument:

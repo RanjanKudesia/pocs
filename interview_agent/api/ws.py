@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import uuid
 from collections import deque
@@ -32,6 +34,7 @@ from interview_agent.api.schemas import (
     ServerCoverage,
     ServerDocument,
     ServerError,
+    ServerHeartbeat,
     ServerPong,
     ServerProposal,
     ServerTranscript,
@@ -49,6 +52,7 @@ from interview_agent.errors import (
     MessageTooLargeError,
     ProtocolError,
     RateLimitedError,
+    TurnTimedOutError,
 )
 from interview_agent.logging import bind_correlation, clear_correlation, get_logger
 from interview_agent.ports.clock import ClockPort
@@ -62,7 +66,13 @@ REJECT_CODE = 4409
 
 DEFAULT_MAX_MESSAGE_BYTES = 32_768
 DEFAULT_RATE_LIMIT_PER_MINUTE = 60
+DEFAULT_HEARTBEAT_S = 30.0
+DEFAULT_MISSED_HEARTBEATS = 3
+DEFAULT_TURN_TIMEOUT_S = 120.0
 WINDOW_S = 60.0
+
+IDLE_CODE = 4408
+"""Close code for a socket that stopped answering."""
 
 
 class RateLimiter:
@@ -135,6 +145,9 @@ class SessionChannel:
         *,
         max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
         rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
+        heartbeat_s: float = DEFAULT_HEARTBEAT_S,
+        missed_heartbeats: int = DEFAULT_MISSED_HEARTBEATS,
+        turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         clock: ClockPort | None = None,
     ) -> None:
         """Bind the channel to the socket and the session it speaks for."""
@@ -143,6 +156,9 @@ class SessionChannel:
         self._session = session
         self._threads: dict[str, str] = {}
         self._max_message_bytes = max_message_bytes
+        self._heartbeat_s = heartbeat_s
+        self._missed_heartbeats = missed_heartbeats
+        self._turn_timeout_s = turn_timeout_s
         self._limiter = RateLimiter(per_minute=rate_limit_per_minute, clock=clock or SystemClock())
         self._in_flight = 0
 
@@ -159,13 +175,37 @@ class SessionChannel:
         )
         await self._send_coverage()
 
+        missed = 0
+
         while True:
             try:
-                frame = await self._socket.receive_text()
+                frame = await asyncio.wait_for(
+                    self._socket.receive_text(), timeout=self._heartbeat_s
+                )
+            except TimeoutError:
+                missed += 1
+                if missed >= self._missed_heartbeats:
+                    await self._close_idle()
+                    return
+                # Quiet, not gone: say so, and give the client another interval.
+                await self._send(ServerHeartbeat(seq=self._seq()))
+                continue
             except WebSocketDisconnect:
                 return
 
+            missed = 0
             await self._handle_text(frame)
+
+    async def _close_idle(self) -> None:
+        """Let go of a socket that has stopped answering, so the session is not stuck.
+
+        One connection per session means a half-open socket would otherwise hold the
+        slot until the process restarted.
+        """
+        log.info("socket.idle", session_id=self._session.session_id)
+
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+            await self._socket.close(code=IDLE_CODE, reason="idle")
 
     @property
     def in_flight(self) -> int:
@@ -223,7 +263,19 @@ class SessionChannel:
         self._in_flight += 1
         try:
             with _turn_context(self._session.session_id):
-                await self._dispatch(frame)
+                await asyncio.wait_for(self._dispatch(frame), timeout=self._turn_timeout_s)
+        except TimeoutError:
+            # The turn is abandoned, not the session: nothing was committed, and the
+            # manager gets to try again rather than watching a dead screen.
+            log.warning("turn.timed_out", session_id=self._session.session_id)
+            await self._send_error(
+                TurnTimedOutError(
+                    "That took too long, so I have stopped waiting for it. "
+                    "Nothing was recorded — please try again.",
+                    details={"timeout_s": self._turn_timeout_s},
+                ),
+                client_ref=frame.client_ref,
+            )
         except InterviewAgentError as exc:
             await self._send_error(exc, client_ref=frame.client_ref)
         finally:
@@ -595,6 +647,9 @@ async def session_socket(socket: WebSocket, session_id: str) -> None:
         session,
         max_message_bytes=settings.ws_max_message_bytes,
         rate_limit_per_minute=settings.ws_rate_limit_per_minute,
+        heartbeat_s=settings.ws_heartbeat_interval_s,
+        missed_heartbeats=settings.ws_missed_heartbeats,
+        turn_timeout_s=settings.ws_turn_timeout_s,
         clock=runtime.clock,
     )
     socket.app.state.channels[session_id] = channel

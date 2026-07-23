@@ -202,6 +202,7 @@ def api_settings() -> Settings:
         llm_model="test/fake-model",
         json1_path=FIXTURES_DIR / "json1_extraction.json",
         json2_path=FIXTURES_DIR / "json2_relationship_graph.json",
+        card_template_path=FIXTURES_DIR / "model_card.template.json",
     )
 
 

@@ -8,6 +8,8 @@ from interview_agent.api.deps import ActorDep, RuntimeDep
 from interview_agent.api.runtime import SessionRuntime
 from interview_agent.api.schemas import (
     CardResponse,
+    CategoryListResponse,
+    CategoryResponse,
     ChangeLogResponse,
     ChangeResponse,
     CoverageCountsResponse,
@@ -29,6 +31,22 @@ from interview_agent.domain.transcript import Utterance
 from interview_agent.errors import SessionNotFinishableError
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+@router.get("", summary="List what can be interviewed")
+async def list_categories(runtime: RuntimeDep) -> CategoryListResponse:
+    """Every category this deployment can interview, and any session already open."""
+    return CategoryListResponse(
+        categories=tuple(
+            CategoryResponse(
+                category_id=summary.category_id,
+                name=summary.name,
+                session_id=open_on.session_id if open_on else None,
+                status=open_on.active.session.status if open_on else None,
+            )
+            for summary, open_on in runtime.categories()
+        )
+    )
 
 
 @router.post(
@@ -160,6 +178,27 @@ async def finish_session(session_id: str, runtime: RuntimeDep) -> SessionRespons
         )
 
     return _session(runtime.finish(session_id))
+
+
+@router.post(
+    "/{session_id}/card/rebuild",
+    summary="Build the card again",
+    responses={
+        422: {"description": "That session has not finished, so there is no card to rebuild."},
+        404: {"description": "No session with that id is running."},
+    },
+)
+async def rebuild_card(session_id: str, runtime: RuntimeDep) -> CardResponse:
+    """Write the card out again, overwriting the version it already has."""
+    card = runtime.rebuild_card(session_id).card
+
+    return CardResponse(
+        status=card.status,
+        version=card.version,
+        location=card.location,
+        patch_location=card.patch_location,
+        error=card.error,
+    )
 
 
 @router.get(

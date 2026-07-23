@@ -23,6 +23,21 @@ class CreateSessionRequest(BaseModel):
     category_id: str = Field(min_length=1, examples=["beverages"])
 
 
+class CategoryResponse(BaseModel):
+    """A category that can be interviewed, and whether one is under way."""
+
+    category_id: str
+    name: str
+    session_id: str | None = None
+    status: SessionStatus | None = None
+
+
+class CategoryListResponse(BaseModel):
+    """Everything this deployment can interview."""
+
+    categories: tuple[CategoryResponse, ...] = ()
+
+
 class CoverageCountsResponse(BaseModel):
     """How far through one class of question the session has got."""
 
@@ -305,6 +320,13 @@ class ServerTranscript(BaseModel):
 
     type: Literal["transcript"] = "transcript"
     utterances: tuple[dict[str, Any], ...] = ()
+
+
+class ServerHeartbeat(BaseModel):
+    """Sent when the channel has been quiet, so the client knows we are still here."""
+
+    type: Literal["heartbeat"] = "heartbeat"
+    seq: int
 
 
 class ServerPong(BaseModel):

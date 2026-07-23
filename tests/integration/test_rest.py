@@ -364,3 +364,58 @@ def test_finishing_writes_the_corrections_back_for_the_graph(
     assert entry["upstream_path"] == "tables[weekly_sales].inferred_meaning"
     assert entry["inferred"] == before.text
     assert entry["agreed"] == "One row per product, per shop, per week."
+
+
+# --- discovery --------------------------------------------------------------------
+
+
+def test_categories_lists_what_can_be_interviewed(client: TestClient) -> None:
+    body = client.get("/sessions").json()
+
+    assert body["categories"] == [
+        {"category_id": "beverages", "name": "Beverages", "session_id": None, "status": None}
+    ]
+
+
+def test_categories_names_the_session_already_open(client: TestClient) -> None:
+    session_id = _start(client)["session"]["session_id"]
+
+    listed = client.get("/sessions").json()["categories"][0]
+
+    assert listed["session_id"] == session_id
+    assert listed["status"] == SessionStatus.ACTIVE
+
+
+# --- rebuilding the card ----------------------------------------------------------
+
+
+def test_a_card_can_be_built_again(
+    client: TestClient, api_runtime: Runtime, storage: FakeStorage
+) -> None:
+    """A build that did not survive can be redone without minting a new version."""
+    session_id = _start(client)["session"]["session_id"]
+    _settle_everything(api_runtime, session_id)
+    client.post(f"/sessions/{session_id}/finish")
+    _await_card(client, session_id, wanted=CardStatus.READY)
+    del storage.documents["cards/beverages/v1"]
+
+    response = client.post(f"/sessions/{session_id}/card/rebuild")
+    card = _await_card(client, session_id, wanted=CardStatus.READY)
+
+    assert response.status_code == 200
+    assert card["version"] == 1, "the same sitting, written out again"
+    assert "cards/beverages/v1" in storage.documents
+    assert "cards/beverages/v2" not in storage.documents
+
+
+def test_rebuilding_before_the_session_finished_is_refused(client: TestClient) -> None:
+    session_id = _start(client)["session"]["session_id"]
+
+    response = client.post(f"/sessions/{session_id}/card/rebuild")
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "session_not_finishable"
+
+
+def test_rebuilding_an_unknown_session_is_a_404(client: TestClient) -> None:
+    assert client.post("/sessions/no-such-session/card/rebuild").status_code == 404

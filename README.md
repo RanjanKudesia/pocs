@@ -61,7 +61,14 @@ uv run pytest
 ```
 
 Tests never call a real LLM and never touch real AWS. The one opt-in escape hatch is
-`@pytest.mark.live_llm`, deselected by default; run it with `uv run pytest -m live_llm`.
+[tests/live/](tests/live/), marked `@pytest.mark.live_llm` and deselected by default:
+
+```bash
+IA_LLM_MODEL=anthropic/claude-sonnet-5 uv run pytest -m live_llm
+```
+
+It skips itself without provider credentials. It exists so that "the adapter works against a
+real model" is something somebody has checked, rather than something the fake has implied.
 
 ## Quality gate
 
@@ -85,12 +92,19 @@ uv run pre-commit install
 | Path | Purpose |
 |---|---|
 | `GET /health` | Liveness. Deliberately cannot fail — a probe that depends on storage restarts a healthy process every time a bucket has a bad minute. |
-| `GET /ready` | Readiness. Checks storage and both upstream artifacts; 503 if any is not answering. |
+| `GET /ready` | Readiness. Checks storage, both upstream artifacts, and that the card still matches the shape the template declares; 503 if any fails. |
 
-The turn channel is bounded: frames over `IA_WS_MAX_MESSAGE_BYTES` are refused, and a session
-may take `IA_WS_RATE_LIMIT_PER_MINUTE` turns in any sixty seconds. Both refusals leave the
-socket usable, and the ack still goes out first — a rate limit is not a reason to feel
-unresponsive. Heartbeats cost no allowance.
+The turn channel is bounded four ways, and every one of them leaves the socket usable:
+
+- **Size** — frames over `IA_WS_MAX_MESSAGE_BYTES` are refused.
+- **Rate** — `IA_WS_RATE_LIMIT_PER_MINUTE` turns in any sixty seconds. The ack still goes out
+  first: a rate limit is no reason for the interface to feel unresponsive. Heartbeats cost no
+  allowance.
+- **Silence** — after `IA_WS_HEARTBEAT_INTERVAL_S` of quiet the server sends a heartbeat, and
+  after `IA_WS_MISSED_HEARTBEATS` of them closes the socket. One connection per session means
+  a half-open socket would otherwise hold the slot until the process restarted.
+- **Time** — a turn that runs past `IA_WS_TURN_TIMEOUT_S` is abandoned and reported. Nothing
+  is committed, the manager can try again, and a hung model does not take the session down.
 
 Shutdown waits `IA_SHUTDOWN_GRACE_S` for turns in flight, forces a save of every dirty working
 copy, then closes. Nothing a manager said in the last two minutes is lost to a deploy.
@@ -159,7 +173,9 @@ in the codebase reads the environment.
 | `IA_LLM_BACKOFF_BASE_S` | `0.5` | First backoff wait; doubles with jitter |
 | `IA_WS_MAX_MESSAGE_BYTES` | `32768` | Largest frame the socket will read |
 | `IA_WS_RATE_LIMIT_PER_MINUTE` | `60` | Turns one session may take per minute |
-| `IA_WS_HEARTBEAT_INTERVAL_S` | `30` | How often the client is expected to ping |
+| `IA_WS_HEARTBEAT_INTERVAL_S` | `30` | Quiet time before the server sends a heartbeat |
+| `IA_WS_MISSED_HEARTBEATS` | `3` | Heartbeats ignored before the socket is closed as dead |
+| `IA_WS_TURN_TIMEOUT_S` | `120` | Longest one turn may take before it is abandoned |
 | `IA_SHUTDOWN_GRACE_S` | `5` | How long shutdown waits for in-flight work |
 
 Provider credentials are read by LiteLLM from its own conventional variables (e.g.
@@ -300,18 +316,23 @@ since retrying it only wastes the manager's hour.
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/sessions` | What can be interviewed, and any session already open on it |
 | `POST` | `/sessions` | Start a session: loads both artifacts, seeds the agenda, returns the notes |
 | `GET` | `/sessions/{id}` | Status, coverage, the question on the table |
 | `GET` | `/sessions/{id}/document` | The rendered notes, with the sequence they reflect |
 | `GET` | `/sessions/{id}/changes` | The change log |
 | `POST` | `/sessions/{id}/save` | Write the working copy now |
 | `POST` | `/sessions/{id}/finish` | Mark complete; the card builds in the background |
+| `GET` | `/sessions/{id}/transcript` | The conversation, joined to the changes it produced |
+| `POST` | `/sessions/{id}/resume` | Put a saved session back on the air |
 | `GET` | `/sessions/{id}/card` | Where the card build got to |
+| `POST` | `/sessions/{id}/card/rebuild` | Write the card out again, same version |
 
 The socket is `/ws/sessions/{id}` — one per session, a second is closed with
 `connection_already_open`. Client frames are `message`, `edit`, `confirm`, `undo`, `ping`;
-server frames are `document`, `ack`, `block_update`, `chat`, `proposal`, `coverage`, `pong`
-and `error`.
+server frames are `document`, `transcript`, `ack`, `block_update`, `chat`, `proposal`,
+`coverage`, `heartbeat`, `pong` and `error`. A `defer` frame sets a question aside with the
+reason, which the card carries.
 
 **The ack goes out before any model work begins** — that is what lets a line start settling on
 screen the instant the manager stops typing, and there is a test that holds it. Everything

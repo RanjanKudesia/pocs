@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from interview_agent.core.card_builder import build_card
+from interview_agent.core.card_builder import build_card, template_matches
 from interview_agent.core.coverage_policy import mark_deferred, seed_questions
 from interview_agent.core.validation.data import DataChecks
 from interview_agent.domain.anchors import Anchor
@@ -151,3 +152,34 @@ def test_a_session_with_nothing_agreed_still_produces_a_card(
 
     assert card.settled_meanings() == ()
     assert len(card.unsettled_meanings()) == len(state.notes)
+
+
+def test_the_builder_still_matches_the_shape_the_template_declares(repo_root: Path) -> None:
+    """The template belongs to the team that reads the card. If it moves, we should know."""
+    template = json.loads(
+        (repo_root / "fixtures" / "model_card.template.json").read_text(encoding="utf-8")
+    )
+
+    assert template_matches(template)
+
+
+def test_a_template_that_lost_a_section_is_reported(repo_root: Path) -> None:
+    template = json.loads(
+        (repo_root / "fixtures" / "model_card.template.json").read_text(encoding="utf-8")
+    )
+    del template["references"]
+
+    assert template_matches(template) is False
+
+
+def test_the_card_carries_every_section_the_template_declares(
+    settled: SessionState, repo_root: Path
+) -> None:
+    template = json.loads(
+        (repo_root / "fixtures" / "model_card.template.json").read_text(encoding="utf-8")
+    )
+    declared = {key for key in template if not key.startswith("_")}
+
+    produced = set(_card(settled).model_dump(mode="json"))
+
+    assert declared <= produced

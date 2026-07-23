@@ -122,7 +122,17 @@ class Settings(BaseSettings):
     ws_heartbeat_interval_s: int = Field(
         default=30,
         gt=0,
-        description="How often the client is expected to ping.",
+        description="How long the channel waits in silence before sending a heartbeat.",
+    )
+    ws_missed_heartbeats: int = Field(
+        default=3,
+        ge=1,
+        description="Heartbeats a client may ignore before the socket is closed as dead.",
+    )
+    ws_turn_timeout_s: float = Field(
+        default=120.0,
+        gt=0,
+        description="Longest one turn may take before it is abandoned and reported.",
     )
     shutdown_grace_s: float = Field(
         default=5.0,

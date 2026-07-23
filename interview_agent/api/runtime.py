@@ -8,6 +8,7 @@ that finishing kicks off.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,7 +19,7 @@ from langgraph.types import Command
 from interview_agent.agent.deps import TurnDeps
 from interview_agent.agent.graph import build_graph
 from interview_agent.agent.state import TurnState
-from interview_agent.core.card_builder import build_card
+from interview_agent.core.card_builder import build_card, template_matches
 from interview_agent.core.data_mapping import WorkbookData, build_workbook_data
 from interview_agent.core.graph_mapping import build_initial_state
 from interview_agent.core.graph_patch import build_patch
@@ -29,6 +30,7 @@ from interview_agent.domain.transcript import Speaker, Utterance, UtteranceKind
 from interview_agent.errors import (
     InterviewAgentError,
     SessionAlreadyActiveError,
+    SessionNotFinishableError,
     SessionNotFoundError,
     StorageError,
     UpstreamArtifactError,
@@ -38,7 +40,7 @@ from interview_agent.ports.card_sink import CardSinkPort
 from interview_agent.ports.clock import ClockPort
 from interview_agent.ports.data_source import DataSourcePort
 from interview_agent.ports.graph_patch_sink import GraphPatchSinkPort
-from interview_agent.ports.graph_source import GraphSourcePort
+from interview_agent.ports.graph_source import CategorySummary, GraphSourcePort
 from interview_agent.ports.llm import LLMPort
 from interview_agent.ports.storage import StoragePort
 from interview_agent.session.registry import ActiveSession, SessionRegistry
@@ -210,6 +212,19 @@ class Runtime:
         """The clock every session in this runtime shares."""
         return self._clock
 
+    def categories(self) -> tuple[tuple[CategorySummary, SessionRuntime | None], ...]:
+        """Every category that can be interviewed, with whatever session is open on it."""
+        return tuple(
+            (summary, self._open_on(summary.category_id))
+            for summary in self._graph_source.categories()
+        )
+
+    def _open_on(self, category_id: str) -> SessionRuntime | None:
+        for runtime in self._runtimes.values():
+            if runtime.active.session.category_id == category_id:
+                return runtime
+        return None
+
     def get(self, session_id: str) -> SessionRuntime:
         """Return a running session.
 
@@ -275,7 +290,17 @@ class Runtime:
             "storage": await self._storage_ready(),
             "graph_source": self._artifact_ready(self._graph_source.load),
             "data_source": self._artifact_ready(self._data_source.load),
+            "card_template": self._card_template_ready(),
         }
+
+    def _card_template_ready(self) -> bool:
+        """Whether the card we build still matches the shape the template declares."""
+        try:
+            template = json.loads(self._settings.card_template_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+
+        return isinstance(template, dict) and template_matches(template)
 
     async def _storage_ready(self) -> bool:
         try:
@@ -294,6 +319,33 @@ class Runtime:
         return True
 
     # --- finishing ---------------------------------------------------------------
+
+    def rebuild_card(self, session_id: str) -> SessionRuntime:
+        """Build the card again for a session that has already finished.
+
+        Overwrites the version it already has rather than minting another: a rebuild
+        is the same sitting, written out a second time because the first attempt did
+        not survive.
+
+        Raises:
+            SessionNotFinishableError: if the session has not finished.
+        """
+        runtime = self.get(session_id)
+
+        if runtime.active.session.status is not SessionStatus.COMPLETE:
+            raise SessionNotFinishableError(
+                "That session has not finished, so there is no card to rebuild.",
+                details={"session_id": session_id},
+            )
+
+        existing = runtime.card.version
+        runtime.card = CardState(status=CardStatus.PENDING, version=existing)
+        runtime.build_task = asyncio.create_task(
+            self._build_card(runtime, version=existing), name="card-rebuild"
+        )
+
+        log.info("card.rebuilding", session_id=session_id, version=existing)
+        return runtime
 
     def finish(self, session_id: str) -> SessionRuntime:
         """Mark a session complete and schedule the card build. Returns at once.
@@ -317,12 +369,13 @@ class Runtime:
         log.info("session.finished", session_id=session_id)
         return runtime
 
-    async def _build_card(self, runtime: SessionRuntime) -> None:
+    async def _build_card(self, runtime: SessionRuntime, *, version: int | None = None) -> None:
         state = runtime.active.working_copy.state
         runtime.card.status = CardStatus.BUILDING
 
         try:
-            version = await self._card_sink.latest_version(state.category_id) + 1
+            if version is None:
+                version = await self._card_sink.latest_version(state.category_id) + 1
             card = build_card(state, version=version, created_at=self._clock.now())
             location = await self._card_sink.write(
                 state.category_id, version, card.model_dump(mode="json")

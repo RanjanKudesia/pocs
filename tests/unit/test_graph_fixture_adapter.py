@@ -59,3 +59,21 @@ def test_load_non_object_document_raises(tmp_path: Path) -> None:
 
     with pytest.raises(UpstreamArtifactError):
         FixtureGraphSource(path).load("beverages")
+
+
+def test_categories_lists_what_the_fixture_holds(graph_source: FixtureGraphSource) -> None:
+    assert [(c.category_id, c.name) for c in graph_source.categories()] == [
+        ("beverages", "Beverages")
+    ]
+
+
+def test_categories_of_an_unreadable_file_is_empty(tmp_path: Path) -> None:
+    """Discovery must not take the service down because one artifact is missing."""
+    assert FixtureGraphSource(tmp_path / "absent.json").categories() == ()
+
+
+def test_categories_of_a_file_with_no_category_is_empty(tmp_path: Path) -> None:
+    path = tmp_path / "nameless.json"
+    path.write_text('{"tables": []}', encoding="utf-8")
+
+    assert FixtureGraphSource(path).categories() == ()

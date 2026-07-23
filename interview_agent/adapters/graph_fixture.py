@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from interview_agent.errors import UpstreamArtifactError
-from interview_agent.ports.graph_source import RawGraph
+from interview_agent.ports.graph_source import CategorySummary, RawGraph
 
 
 class FixtureGraphSource:
@@ -32,6 +32,21 @@ class FixtureGraphSource:
                 details={"requested": category_id, "available": fixture_category},
             )
         return graph
+
+    def categories(self) -> tuple[CategorySummary, ...]:
+        """The one category this fixture holds. A real source would list many."""
+        try:
+            graph = self._read()
+        except UpstreamArtifactError:
+            return ()
+
+        category = graph.get("category", {})
+        identifier = str(category.get("id", ""))
+        return (
+            (CategorySummary(category_id=identifier, name=str(category.get("name", identifier))),)
+            if identifier
+            else ()
+        )
 
     def _read(self) -> RawGraph:
         if self._cache is not None:

@@ -101,6 +101,7 @@ def test_rate_limit_triggers_after_threshold(
         ws_rate_limit_per_minute=1,
         json1_path=FIXTURES_DIR / "json1_extraction.json",
         json2_path=FIXTURES_DIR / "json2_relationship_graph.json",
+        card_template_path=FIXTURES_DIR / "model_card.template.json",
     )
     runtime = _runtime(settings, storage, clock, llm, card_sink)
 
@@ -145,7 +146,12 @@ def test_ready_reports_every_dependency(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ready"
-    assert body["checks"] == {"storage": True, "graph_source": True, "data_source": True}
+    assert body["checks"] == {
+        "storage": True,
+        "graph_source": True,
+        "data_source": True,
+        "card_template": True,
+    }
 
 
 def test_ready_returns_false_when_storage_unavailable(
@@ -169,6 +175,7 @@ def test_ready_returns_false_when_an_upstream_artifact_is_missing(
         llm_model="test/fake-model",
         json1_path=tmp_path / "absent-1.json",
         json2_path=tmp_path / "absent-2.json",
+        card_template_path=FIXTURES_DIR / "model_card.template.json",
     )
     runtime = _runtime(settings, storage, clock, llm, card_sink)
 
@@ -334,3 +341,33 @@ async def test_a_source_that_serves_any_category_is_ready(
     checks = await api_runtime.check_dependencies()
 
     assert checks["graph_source"] is True
+
+
+async def test_ready_reports_a_card_template_it_cannot_read(
+    storage: FakeStorage, clock: FakeClock, llm: Any, card_sink: Any, tmp_path: Any
+) -> None:
+    """If the template the card is meant to match has gone, say so before serving."""
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        llm_model="test/fake-model",
+        json1_path=FIXTURES_DIR / "json1_extraction.json",
+        json2_path=FIXTURES_DIR / "json2_relationship_graph.json",
+        card_template_path=tmp_path / "absent-template.json",
+    )
+    runtime = _runtime(settings, storage, clock, llm, card_sink)
+
+    checks = await runtime.check_dependencies()
+
+    assert checks["card_template"] is False
+    assert checks["graph_source"] is True
+
+
+def test_categories_are_listed_with_the_session_open_on_one(client: TestClient) -> None:
+    """The lookup walks the open sessions to find the one on each category."""
+    _start(client)
+
+    listed = client.get("/sessions").json()["categories"]
+
+    assert [entry["category_id"] for entry in listed] == ["beverages"]
+    assert listed[0]["session_id"] is not None
