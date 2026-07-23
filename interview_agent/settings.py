@@ -68,6 +68,15 @@ class Settings(BaseSettings):
         gt=0,
         description="How many example values a piece of evidence may list.",
     )
+    lookup_max_results: int = Field(
+        default=25,
+        gt=0,
+        description="Most values or rows a single lookup may put into the conversation.",
+    )
+    lookup_sample_seed: int = Field(
+        default=20260723,
+        description="Seed for sampled rows, so the same question gives the same answer.",
+    )
     blast_radius_max_notes_removed: int = Field(
         default=3,
         ge=0,

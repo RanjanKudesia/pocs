@@ -116,6 +116,13 @@ class SessionNotFinishableError(SessionError):
     status = HTTPStatus.UNPROCESSABLE_ENTITY
 
 
+class LookupRequestError(InterviewAgentError):
+    """A lookup was asked for that this service does not offer, or asked for wrongly."""
+
+    code = "lookup_request_invalid"
+    status = HTTPStatus.UNPROCESSABLE_ENTITY
+
+
 # --- ports and adapters --------------------------------------------------------
 
 

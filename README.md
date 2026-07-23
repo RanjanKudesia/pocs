@@ -19,9 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 3 complete** — validation: format checks, data checks against the extracted
-workbook, and the blast-radius guard, wired into the commit engine. On top of Phase 1's
-domain model and renderer and Phase 2's commit engine and session handling. No API, no LLM.
+**Phase 4 complete** — the lookup surface, so the agent can answer questions about the
+workbook as well as ask them. On top of Phase 1's domain model and renderer, Phase 2's
+commit engine and session handling, and Phase 3's validation. No API, no LLM.
 
 ## Requirements
 
@@ -96,6 +96,8 @@ in the codebase reads the environment.
 | `IA_LLM_MODEL` | **required** | LiteLLM model identifier |
 | `IA_LLM_TIMEOUT_S` | `60` | Per-call LLM timeout, seconds |
 | `IA_MAX_NOTE_TEXT_CHARS` | `600` | Longest a single line of the notes may be |
+| `IA_LOOKUP_MAX_RESULTS` | `25` | Most values or rows a single lookup may return |
+| `IA_LOOKUP_SAMPLE_SEED` | `20260723` | Seed for sampled rows, so answers repeat |
 | `IA_VALIDATION_EXAMPLE_LIMIT` | `5` | How many example values a piece of evidence may list |
 | `IA_BLAST_RADIUS_MAX_NOTES_REMOVED` | `3` | Above this many removed lines, confirmation is required |
 | `IA_BLAST_RADIUS_MAX_PROPORTION` | `0.25` | Above this share of the document removed, confirmation is required |
@@ -115,7 +117,7 @@ interview_agent/
   domain/        pure model: anchors, notes, evidence, session state
   ports/         Protocols describing every I/O boundary
   adapters/      concrete implementations, injected at the edges
-  core/          the commit engine, the mappers, the renderer, validation/
+  core/          the commit engine, the mappers, the renderer, lookups, validation/
   session/       the held working copy, autosave, the active-session registry
   dev/           developer tooling, never imported by the service
 fixtures/        static stand-ins for the upstream artifacts
@@ -160,6 +162,34 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## Six lookups, and no seventh
+
+`core/lookup.py` is a fixed surface, not query execution. The model picks one of six
+operations and supplies arguments; it never composes anything, and every result is capped by
+`IA_LOOKUP_MAX_RESULTS`.
+
+| Operation | Answers |
+|---|---|
+| `list_missing_values` | which values in one column never appear in another |
+| `count_rows` | how many rows, optionally matching given column values |
+| `distinct_values` | the different values in a column |
+| `column_summary` | how full a column is, how varied, what range it covers |
+| `sample_rows` | a few example rows, the same ones every time |
+| `find_duplicates` | which values appear on more than one row |
+
+`LookupService.run(operation, arguments)` is the single entry point: an unknown operation, an
+unexpected argument, or a missing one is refused with a readable message before anything runs.
+Every result carries the numbers **and** a sentence ready to be said out loud:
+
+```
+47 product_code values are used in 'Weekly Sales' but never appear in 'Product List':
+PRD-2291, PRD-2318, PRD-2404, PRD-2419, PRD-2450, and 42 more.
+Three shop_code values appear on more than one row of 'Shops':
+SH-014 (2 rows), SH-032 (2 rows), SH-088 (2 rows).
+'net_sales' in 'Weekly Sales' is filled in on 1,077 of 1,100 rows, leaving 23 blank,
+and holds 1,077 different values, running from 12.19 to 3,199.03.
+```
 
 ## Validation reports; it never refuses
 
