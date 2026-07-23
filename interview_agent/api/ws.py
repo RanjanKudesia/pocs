@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
+from interview_agent.adapters.clock_system import SystemClock
 from interview_agent.agent.state import DirectEdit, TurnState
 from interview_agent.api.runtime import Runtime, SessionRuntime
 from interview_agent.api.schemas import (
@@ -34,8 +38,15 @@ from interview_agent.core.coverage_policy import coverage, next_question
 from interview_agent.core.renderer import NoteBlock, render
 from interview_agent.domain.anchors import Anchor
 from interview_agent.domain.session import SessionState
-from interview_agent.errors import ConnectionAlreadyOpenError, InterviewAgentError, ProtocolError
+from interview_agent.errors import (
+    ConnectionAlreadyOpenError,
+    InterviewAgentError,
+    MessageTooLargeError,
+    ProtocolError,
+    RateLimitedError,
+)
 from interview_agent.logging import bind_correlation, clear_correlation, get_logger
+from interview_agent.ports.clock import ClockPort
 
 log = get_logger(__name__)
 
@@ -43,6 +54,40 @@ router = APIRouter(tags=["turns"])
 
 REJECT_CODE = 4409
 """Close code for a second socket on a session that already has one."""
+
+DEFAULT_MAX_MESSAGE_BYTES = 32_768
+DEFAULT_RATE_LIMIT_PER_MINUTE = 60
+WINDOW_S = 60.0
+
+
+class RateLimiter:
+    """A sliding window per session, so one runaway client cannot take the service down."""
+
+    def __init__(self, *, per_minute: int, clock: ClockPort) -> None:
+        """Allow ``per_minute`` turns in any sixty seconds."""
+        self._per_minute = per_minute
+        self._clock = clock
+        self._taken: deque[datetime] = deque()
+
+    def take(self) -> None:
+        """Record a turn.
+
+        Raises:
+            RateLimitedError: if the session has already had its allowance.
+        """
+        now = self._clock.now()
+        cutoff = now - timedelta(seconds=WINDOW_S)
+
+        while self._taken and self._taken[0] < cutoff:
+            self._taken.popleft()
+
+        if len(self._taken) >= self._per_minute:
+            raise RateLimitedError(
+                "That is more than this session can take in a minute. Please slow down.",
+                details={"per_minute": self._per_minute},
+            )
+
+        self._taken.append(now)
 
 
 class ConnectionRegister:
@@ -77,12 +122,24 @@ class ConnectionRegister:
 class SessionChannel:
     """One manager, one session, one socket, for as long as it lasts."""
 
-    def __init__(self, socket: WebSocket, runtime: Runtime, session: SessionRuntime) -> None:
+    def __init__(
+        self,
+        socket: WebSocket,
+        runtime: Runtime,
+        session: SessionRuntime,
+        *,
+        max_message_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+        rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
+        clock: ClockPort | None = None,
+    ) -> None:
         """Bind the channel to the socket and the session it speaks for."""
         self._socket = socket
         self._runtime = runtime
         self._session = session
         self._threads: dict[str, str] = {}
+        self._max_message_bytes = max_message_bytes
+        self._limiter = RateLimiter(per_minute=rate_limit_per_minute, clock=clock or SystemClock())
+        self._in_flight = 0
 
     async def run(self) -> None:
         """Send the document, then answer whatever arrives until the socket closes."""
@@ -91,11 +148,35 @@ class SessionChannel:
 
         while True:
             try:
-                raw = await self._socket.receive_json()
+                frame = await self._socket.receive_text()
             except WebSocketDisconnect:
                 return
 
-            await self._handle(raw)
+            await self._handle_text(frame)
+
+    @property
+    def in_flight(self) -> int:
+        """How many turns are part-way through. Shutdown waits for these."""
+        return self._in_flight
+
+    async def _handle_text(self, frame: str) -> None:
+        if len(frame.encode("utf-8")) > self._max_message_bytes:
+            await self._send_error(
+                MessageTooLargeError(
+                    "That message is larger than this session will read.",
+                    details={"limit_bytes": self._max_message_bytes},
+                ),
+                client_ref=None,
+            )
+            return
+
+        try:
+            raw = json.loads(frame)
+        except ValueError:
+            await self._send_error(ProtocolError("That message is not JSON."), client_ref=None)
+            return
+
+        await self._handle(raw)
 
     # --- one inbound frame --------------------------------------------------------
 
@@ -120,11 +201,20 @@ class SessionChannel:
         # settling on screen the instant the manager stops typing.
         await self._send(ServerAck(client_ref=frame.client_ref))
 
-        with _turn_context(self._session.session_id):
-            try:
+        try:
+            self._limiter.take()
+        except RateLimitedError as exc:
+            await self._send_error(exc, client_ref=frame.client_ref)
+            return
+
+        self._in_flight += 1
+        try:
+            with _turn_context(self._session.session_id):
                 await self._dispatch(frame)
-            except InterviewAgentError as exc:
-                await self._send_error(exc, client_ref=frame.client_ref)
+        except InterviewAgentError as exc:
+            await self._send_error(exc, client_ref=frame.client_ref)
+        finally:
+            self._in_flight -= 1
 
     async def _dispatch(
         self, frame: ClientMessage | ClientEdit | ClientConfirm | ClientUndo
@@ -376,11 +466,23 @@ async def session_socket(socket: WebSocket, session_id: str) -> None:
 
     log.info("socket.opened", session_id=session_id)
 
+    settings = socket.app.state.settings
+    channel = SessionChannel(
+        socket,
+        runtime,
+        session,
+        max_message_bytes=settings.ws_max_message_bytes,
+        rate_limit_per_minute=settings.ws_rate_limit_per_minute,
+        clock=runtime.clock,
+    )
+    socket.app.state.channels[session_id] = channel
+
     try:
-        await SessionChannel(socket, runtime, session).run()
+        await channel.run()
     except WebSocketDisconnect:  # pragma: no cover — the client vanished mid-send
         log.info("socket.dropped", session_id=session_id)
     finally:
+        socket.app.state.channels.pop(session_id, None)
         connections.release(session_id)
         await session.active.autosave.stop()
         log.info("socket.closed", session_id=session_id)

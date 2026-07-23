@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from http import HTTPStatus
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from interview_agent import __version__
 from interview_agent.api import rest, ws
@@ -23,11 +24,19 @@ log = get_logger(__name__)
 
 
 class HealthResponse(BaseModel):
-    """Liveness payload: enough to identify what is running, nothing more."""
+    """Liveness: enough to identify what is running, and nothing that can fail."""
 
     status: Literal["ok"] = "ok"
     version: str
     environment: str
+    sessions: int = Field(default=0, description="How many interviews are open.")
+
+
+class ReadyResponse(BaseModel):
+    """Readiness: whether every dependency this service needs is answering."""
+
+    status: Literal["ready", "not_ready"]
+    checks: dict[str, bool] = Field(default_factory=dict)
 
 
 def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
@@ -39,11 +48,14 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
         check_environment()
         app.state.runtime = app.state.runtime or build_runtime(settings)
         app.state.connections = ConnectionRegister()
+        app.state.channels = {}
 
         log.info("service.startup", version=__version__, environment=settings.environment)
         yield
 
-        await app.state.runtime.close_all()
+        await app.state.runtime.shut_down(
+            grace_s=settings.shutdown_grace_s, channels=app.state.channels
+        )
         log.info("service.shutdown", version=__version__)
 
     return lifespan
@@ -77,14 +89,41 @@ def create_app(settings: Settings | None = None, *, runtime: Runtime | None = No
     app.state.settings = resolved
     app.state.runtime = runtime
     app.state.connections = ConnectionRegister()
+    app.state.channels = {}
     app.add_exception_handler(InterviewAgentError, _interview_agent_error_handler)
     app.include_router(rest.router)
     app.include_router(ws.router)
 
-    @app.get("/health", tags=["ops"])
+    @app.get("/health", tags=["ops"], summary="Liveness")
     async def health() -> HealthResponse:
-        """Report that the process is up and which build it is."""
-        return HealthResponse(version=__version__, environment=resolved.environment)
+        """Report that the process is up and which build it is.
+
+        Deliberately cannot fail: a liveness probe that depends on storage restarts a
+        healthy process every time a bucket has a bad minute. Use ``/ready`` for that.
+        """
+        runtime: Runtime | None = app.state.runtime
+
+        return HealthResponse(
+            version=__version__,
+            environment=resolved.environment,
+            sessions=len(runtime.session_ids) if runtime else 0,
+        )
+
+    @app.get(
+        "/ready",
+        tags=["ops"],
+        summary="Readiness",
+        responses={503: {"description": "A dependency this service needs is not answering."}},
+    )
+    async def ready(response: Response) -> ReadyResponse:
+        """Report whether every dependency is answering."""
+        runtime: Runtime | None = app.state.runtime
+        checks = await runtime.check_dependencies() if runtime else {}
+        healthy = bool(checks) and all(checks.values())
+
+        if not healthy:
+            response.status_code = int(HTTPStatus.SERVICE_UNAVAILABLE)
+        return ReadyResponse(status="ready" if healthy else "not_ready", checks=checks)
 
     return app
 

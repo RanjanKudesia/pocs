@@ -109,6 +109,27 @@ class Settings(BaseSettings):
         description="Above this share of the document removed, a change needs confirmation.",
     )
 
+    ws_max_message_bytes: int = Field(
+        default=32_768,
+        gt=0,
+        description="Largest single frame the socket will read before refusing it.",
+    )
+    ws_rate_limit_per_minute: int = Field(
+        default=60,
+        gt=0,
+        description="Most turns one session may take in a minute.",
+    )
+    ws_heartbeat_interval_s: int = Field(
+        default=30,
+        gt=0,
+        description="How often the client is expected to ping.",
+    )
+    shutdown_grace_s: float = Field(
+        default=5.0,
+        gt=0,
+        description="How long shutdown waits for in-flight work before giving up.",
+    )
+
     autosave_interval_s: int = Field(
         default=120,
         gt=0,

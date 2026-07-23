@@ -18,6 +18,8 @@ from interview_agent.domain.session import SessionStatus
 class CreateSessionRequest(BaseModel):
     """Start a session for one product category."""
 
+    model_config = {"json_schema_extra": {"examples": [{"category_id": "beverages"}]}}
+
     category_id: str = Field(min_length=1, examples=["beverages"])
 
 
@@ -121,6 +123,12 @@ class CardResponse(BaseModel):
 class ClientMessage(BaseModel):
     """Free text from the manager."""
 
+    model_config = {
+        "json_schema_extra": {
+            "examples": [{"type": "message", "client_ref": "c6", "text": "Yes, that is right."}]
+        }
+    }
+
     type: Literal["message"]
     client_ref: str
     text: str
@@ -128,6 +136,20 @@ class ClientMessage(BaseModel):
 
 class ClientEdit(BaseModel):
     """An edit made straight on the notes."""
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "type": "edit",
+                    "client_ref": "c7",
+                    "anchor": "weekly_sales.meaning",
+                    "value": "Each row is one product, in one shop, for one week.",
+                    "state": "confirmed",
+                }
+            ]
+        }
+    }
 
     type: Literal["edit"]
     client_ref: str

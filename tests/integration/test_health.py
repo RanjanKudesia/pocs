@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from interview_agent import __version__
+from interview_agent import __version__, main
 from interview_agent.errors import SessionNotFoundError
 from interview_agent.main import create_app
 
@@ -52,3 +52,11 @@ def test_domain_error_is_mapped_to_error_envelope() -> None:
         "message": "No session with that id.",
         "details": {"session_id": "s-1"},
     }
+
+
+def test_the_module_level_app_is_built_on_first_access() -> None:
+    """`uvicorn interview_agent.main:app` resolves through the lazy attribute."""
+    assert isinstance(main.app, FastAPI)
+
+    with pytest.raises(AttributeError, match="no attribute"):
+        _ = main.not_a_thing  # type: ignore[attr-defined]

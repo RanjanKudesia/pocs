@@ -180,6 +180,27 @@ class ProtocolError(InterviewAgentError):
     status = HTTPStatus.BAD_REQUEST
 
 
+class MessageTooLargeError(ProtocolError):
+    """A client frame was larger than the channel will read."""
+
+    code = "message_too_large"
+    status = HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+
+class RateLimitedError(ProtocolError):
+    """A session is taking turns faster than the channel will serve them."""
+
+    code = "rate_limited"
+    status = HTTPStatus.TOO_MANY_REQUESTS
+
+
+class NotReadyError(InterviewAgentError):
+    """A dependency the service needs is not answering."""
+
+    code = "not_ready"
+    status = HTTPStatus.SERVICE_UNAVAILABLE
+
+
 class ConnectionAlreadyOpenError(ProtocolError):
     """A second WebSocket connection was opened for a session that already has one."""
 

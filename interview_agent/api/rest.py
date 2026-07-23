@@ -28,7 +28,12 @@ from interview_agent.errors import SessionNotFinishableError
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    summary="Start a session",
+    responses={409: {"description": "That category already has a session open."}},
+)
 async def create_session(
     body: CreateSessionRequest, runtime: RuntimeDep, actor: ActorDep
 ) -> CreateSessionResponse:
@@ -40,13 +45,21 @@ async def create_session(
     )
 
 
-@router.get("/{session_id}")
+@router.get(
+    "/{session_id}",
+    summary="Read a session",
+    responses={404: {"description": "No session with that id is running."}},
+)
 async def get_session(session_id: str, runtime: RuntimeDep) -> SessionResponse:
     """Where the session has got to."""
     return _session(runtime.get(session_id))
 
 
-@router.get("/{session_id}/document")
+@router.get(
+    "/{session_id}/document",
+    summary="Read the notes",
+    responses={404: {"description": "No session with that id is running."}},
+)
 async def get_document(session_id: str, runtime: RuntimeDep) -> DocumentResponse:
     """The notes, exactly as the renderer produces them."""
     session = runtime.get(session_id)
@@ -57,7 +70,11 @@ async def get_document(session_id: str, runtime: RuntimeDep) -> DocumentResponse
     )
 
 
-@router.get("/{session_id}/changes")
+@router.get(
+    "/{session_id}/changes",
+    summary="Read the change log",
+    responses={404: {"description": "No session with that id is running."}},
+)
 async def get_changes(session_id: str, runtime: RuntimeDep) -> ChangeLogResponse:
     """Everything that has happened, oldest first."""
     log = runtime.get(session_id).active.working_copy.log
@@ -67,7 +84,11 @@ async def get_changes(session_id: str, runtime: RuntimeDep) -> ChangeLogResponse
     )
 
 
-@router.post("/{session_id}/save")
+@router.post(
+    "/{session_id}/save",
+    summary="Save progress",
+    responses={404: {"description": "No session with that id is running."}},
+)
 async def save_session(session_id: str, runtime: RuntimeDep) -> SavedResponse:
     """Write the working copy now, whether or not it was due."""
     session = runtime.get(session_id)
@@ -78,7 +99,14 @@ async def save_session(session_id: str, runtime: RuntimeDep) -> SavedResponse:
     return SavedResponse(saved_at=copy.last_saved_at, seq=copy.log.last_seq)
 
 
-@router.post("/{session_id}/finish")
+@router.post(
+    "/{session_id}/finish",
+    summary="Finish the session",
+    responses={
+        422: {"description": "Blocking questions are still open; they are listed."},
+        404: {"description": "No session with that id is running."},
+    },
+)
 async def finish_session(session_id: str, runtime: RuntimeDep) -> SessionResponse:
     """Mark the session complete and schedule the card. Returns without waiting."""
     session = runtime.get(session_id)
@@ -99,7 +127,11 @@ async def finish_session(session_id: str, runtime: RuntimeDep) -> SessionRespons
     return _session(runtime.finish(session_id))
 
 
-@router.get("/{session_id}/card")
+@router.get(
+    "/{session_id}/card",
+    summary="Read the card build status",
+    responses={404: {"description": "No session with that id is running."}},
+)
 async def get_card(session_id: str, runtime: RuntimeDep) -> CardResponse:
     """Where the card build has got to, and where it went."""
     card = runtime.get(session_id).card

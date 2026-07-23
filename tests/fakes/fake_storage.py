@@ -23,6 +23,7 @@ class FakeStorage:
         self.save_calls: list[str] = []
         self.load_calls: list[str] = []
         self.fail_next_save = False
+        self.fail_everything = False
         self.max_concurrent_saves = 0
         self._save_delay = save_delay
         self._in_flight = 0
@@ -39,6 +40,9 @@ class FakeStorage:
         try:
             if self._save_delay:
                 await asyncio.sleep(self._save_delay)
+
+            if self.fail_everything:
+                raise StorageError("The fake was told to fail everything.", details={"key": key})
 
             if self.fail_next_save:
                 self.fail_next_save = False
@@ -59,6 +63,8 @@ class FakeStorage:
 
     async def exists(self, key: str) -> bool:
         """Whether anything is stored at ``key``."""
+        if self.fail_everything:
+            raise StorageError("The fake was told to fail everything.", details={"key": key})
         return key in self.documents
 
     @property

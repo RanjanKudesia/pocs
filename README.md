@@ -19,8 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 9 complete** — the model card in the template's shape, and the S3 storage adapter.
-On top of Phases 1-8. Remaining: hardening (Phase 10).
+**All ten phases complete.** The backend is done: domain model, commit engine, validation,
+lookups, agenda, LLM boundary, agent graph, REST + WebSocket, model card, and hardening.
+The React frontend is another team's.
 
 ## Requirements
 
@@ -78,6 +79,56 @@ Install the git hooks that enforce the first three on commit:
 uv run pre-commit install
 ```
 
+## Operating it
+
+| Path | Purpose |
+|---|---|
+| `GET /health` | Liveness. Deliberately cannot fail — a probe that depends on storage restarts a healthy process every time a bucket has a bad minute. |
+| `GET /ready` | Readiness. Checks storage and both upstream artifacts; 503 if any is not answering. |
+
+The turn channel is bounded: frames over `IA_WS_MAX_MESSAGE_BYTES` are refused, and a session
+may take `IA_WS_RATE_LIMIT_PER_MINUTE` turns in any sixty seconds. Both refusals leave the
+socket usable, and the ack still goes out first — a rate limit is not a reason to feel
+unresponsive. Heartbeats cost no allowance.
+
+Shutdown waits `IA_SHUTDOWN_GRACE_S` for turns in flight, forces a save of every dirty working
+copy, then closes. Nothing a manager said in the last two minutes is lost to a deploy.
+
+## Architecture decisions
+
+Each non-negotiable rule has a record in [docs/adr/](docs/adr/) saying what it costs and which
+test holds it:
+
+| | |
+|---|---|
+| [1](docs/adr/0001-single-writer.md) | All state moves through one commit path |
+| [2](docs/adr/0002-deterministic-rendering.md) | The notes are generated from state, never written by a model |
+| [3](docs/adr/0003-llm-proposes-never-commits.md) | The model proposes; the commit engine decides |
+| [4](docs/adr/0004-scoped-commits.md) | A change may only touch the lines it names |
+| [5](docs/adr/0005-agenda-is-code.md) | Which question comes next is decided by code |
+| [6](docs/adr/0006-append-only-log.md) | State is a fold of an append-only log |
+| [7](docs/adr/0007-one-session-one-version.md) | One session, one version; sessions are never resumed |
+
+## Swapping the fixtures for real upstream artifacts
+
+`JSON 1` and `JSON 2` are deliberately opaque: `RawGraph` and `RawData` are mappings, and
+exactly one module reads inside each.
+
+1. **Write an adapter.** Implement `GraphSourcePort` / `DataSourcePort` — one method, `load`.
+   `adapters/graph_fixture.py` is the shape to copy.
+2. **Change one mapper each.** `core/graph_mapping.py` and `core/data_mapping.py` are the only
+   modules that know the upstream shape. Their internal models are lenient, so fields upstream
+   adds are ignored rather than fatal.
+3. **Wire it in `api/deps.py:build_runtime`.** Nothing else changes.
+
+Two things to expect from real data: table ids become anchor segments, so non-slug ids need
+normalising in the mapper; and note text flows into the notes, so if upstream writes
+`"grain: sku × store × week"` the banned-vocabulary test will fail — correctly. The fix is a
+translation step in the mapper, not a looser test.
+
+The model card template is a placeholder owned by the team that consumes the card. `CardSinkPort`
+is the seam.
+
 ## Configuration
 
 Every setting is read once into a single `Settings` object
@@ -101,6 +152,14 @@ in the codebase reads the environment.
 | `IA_BLAST_RADIUS_MAX_NOTES_REMOVED` | `3` | Above this many removed lines, confirmation is required |
 | `IA_BLAST_RADIUS_MAX_PROPORTION` | `0.25` | Above this share of the document removed, confirmation is required |
 | `IA_AUTOSAVE_INTERVAL_S` | `120` | Autosave cadence for a dirty working copy, seconds |
+| `IA_LLM_BASE_URL` | unset | Override the provider endpoint |
+| `IA_LLM_TEMPERATURE` | `0` | Zero everywhere |
+| `IA_LLM_MAX_ATTEMPTS` | `3` | Attempts per call, transient failures only |
+| `IA_LLM_BACKOFF_BASE_S` | `0.5` | First backoff wait; doubles with jitter |
+| `IA_WS_MAX_MESSAGE_BYTES` | `32768` | Largest frame the socket will read |
+| `IA_WS_RATE_LIMIT_PER_MINUTE` | `60` | Turns one session may take per minute |
+| `IA_WS_HEARTBEAT_INTERVAL_S` | `30` | How often the client is expected to ping |
+| `IA_SHUTDOWN_GRACE_S` | `5` | How long shutdown waits for in-flight work |
 
 Provider credentials are read by LiteLLM from its own conventional variables (e.g.
 `ANTHROPIC_API_KEY`). No secrets live in source or fixtures.
@@ -118,6 +177,8 @@ interview_agent/
   adapters/      concrete implementations, injected at the edges
   core/          the commit engine, the mappers, the renderer, lookups, validation/
   session/       the held working copy, autosave, the active-session registry
+  agent/         the turn graph, its nodes, and prompts/ as versioned files
+  api/           REST, the turn channel, and the wiring that assembles them
   dev/           developer tooling, never imported by the service
 fixtures/        static stand-ins for the upstream artifacts
 tests/
@@ -126,8 +187,9 @@ tests/
   golden/        renderer snapshots
 ```
 
-The remaining packages (`agent/`, `session/`, `api/`) arrive in later phases; see the layout
-in [PLAN.md](PLAN.md#2-repository-layout).
+```
+docs/adr/        one record per non-negotiable rule
+```
 
 ## Anchors
 
