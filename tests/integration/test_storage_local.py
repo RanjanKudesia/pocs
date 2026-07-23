@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import boto3
 import pytest
+from moto import mock_aws
 
 from interview_agent.adapters.storage_local import LocalStorage
+from interview_agent.adapters.storage_s3 import S3Storage
 from interview_agent.errors import StorageError
 from interview_agent.ports.storage import StoragePort
 from tests.fakes.fake_storage import FakeStorage
+
+CONTRACT_BUCKET = "contract-suite"
 
 DOCUMENT: dict[str, Any] = {
     "session": {"session_id": "sess-1"},
@@ -18,12 +24,33 @@ DOCUMENT: dict[str, Any] = {
 }
 
 
-@pytest.fixture(params=["local", "fake"])
-def adapter(request: pytest.FixtureRequest, tmp_path: Path) -> StoragePort:
-    """The contract suite runs against every adapter, so none can drift."""
+@pytest.fixture(params=["local", "s3", "fake"])
+def adapter(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[StoragePort]:
+    """The contract suite runs against every adapter, so none can drift.
+
+    This is the test that keeps the abstraction honest: the local adapter, the S3
+    adapter under moto, and the fake all have to behave identically.
+    """
     if request.param == "local":
-        return LocalStorage(tmp_path / "store")
-    return FakeStorage()
+        yield LocalStorage(tmp_path / "store")
+        return
+    if request.param == "fake":
+        yield FakeStorage()
+        return
+
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.setenv(name, "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+
+    with mock_aws():
+        client = boto3.client("s3", region_name="eu-west-1")
+        client.create_bucket(
+            Bucket=CONTRACT_BUCKET,
+            CreateBucketConfiguration={"LocationConstraint": "eu-west-1"},
+        )
+        yield S3Storage(CONTRACT_BUCKET, client=client, backoff_s=0.0)
 
 
 # --- the shared contract --------------------------------------------------------

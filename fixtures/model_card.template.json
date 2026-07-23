@@ -1,0 +1,30 @@
+{
+  "_comment": "STATIC PLACEHOLDER — the real model card schema belongs to the team that consumes it. This file shows only the outer shape the card builder fills: an identity block, meanings inline, and references for anything too bulky to inline. Do not design its internals here.",
+  "schema_version": "0.1-placeholder",
+  "identity": {
+    "category_id": "<category>",
+    "category_name": "<Category>",
+    "version": 1,
+    "created_at": "<ISO-8601 UTC>"
+  },
+  "meanings": [
+    {
+      "anchor": "<addressable location, e.g. weekly_sales.meaning>",
+      "kind": "<grain | measure_definition | exclusion | relationship | rule | free_note>",
+      "state": "<confirmed | unsure | open | set_aside>",
+      "text": "<what it means, in business language>",
+      "settled": true,
+      "manager_note": null
+    }
+  ],
+  "references": [
+    {
+      "ref_id": "<stable id within this card>",
+      "kind": "<what sort of thing is on the other end>",
+      "pointer": "<opaque string standing in for a DynamoDB item key>"
+    }
+  ],
+  "open_items": [
+    "<a question deliberately left unanswered, with the reason given>"
+  ]
+}

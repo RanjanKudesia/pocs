@@ -275,3 +275,51 @@ async def test_closing_a_session_that_was_never_started_is_harmless(
 ) -> None:
     """Shutdown should not care whether a session id it is given still exists."""
     await api_runtime.close("no-such-session")
+
+
+def test_card_version_increments_from_existing(
+    client: TestClient, api_runtime: Runtime, storage: FakeStorage
+) -> None:
+    """A second finished session for the same category mints v2, not another v1."""
+    storage.documents["cards/index"] = {"beverages": 1}
+
+    session_id = _start(client)["session"]["session_id"]
+    _settle_everything(api_runtime, session_id)
+    client.post(f"/sessions/{session_id}/finish")
+
+    card = _await_card(client, session_id, wanted=CardStatus.READY)
+    assert card["version"] == 2
+    assert card["location"] == "cards/beverages/v2"
+    assert "cards/beverages/v1" not in storage.documents, "the earlier version is untouched"
+
+
+def test_card_build_is_idempotent(
+    client: TestClient, api_runtime: Runtime, storage: FakeStorage
+) -> None:
+    """Finishing twice does not mint a second version."""
+    session_id = _start(client)["session"]["session_id"]
+    _settle_everything(api_runtime, session_id)
+
+    client.post(f"/sessions/{session_id}/finish")
+    _await_card(client, session_id, wanted=CardStatus.READY)
+    client.post(f"/sessions/{session_id}/finish")
+    card = _await_card(client, session_id, wanted=CardStatus.READY)
+
+    assert card["version"] == 1
+    assert "cards/beverages/v2" not in storage.documents
+    assert client.get(f"/sessions/{session_id}").json()["status"] == SessionStatus.COMPLETE
+
+
+def test_the_card_carries_uncertainty_through(
+    client: TestClient, api_runtime: Runtime, storage: FakeStorage
+) -> None:
+    session_id = _start(client)["session"]["session_id"]
+    _settle_everything(api_runtime, session_id)
+
+    client.post(f"/sessions/{session_id}/finish")
+    _await_card(client, session_id, wanted=CardStatus.READY)
+
+    card = storage.documents["cards/beverages/v1"]
+    unsettled = [entry for entry in card["meanings"] if not entry["settled"]]
+    assert unsettled, "nothing was confirmed, so nothing is marked settled"
+    assert {entry["state"] for entry in unsettled} <= {"unsure", "open", "set_aside"}

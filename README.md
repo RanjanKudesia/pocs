@@ -19,9 +19,8 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 8 complete** — the REST and WebSocket contract the frontend consumes, plus a dev
-harness. On top of Phases 1-7. Remaining: the real card shape and the S3 adapter (Phase 9),
-and hardening (Phase 10).
+**Phase 9 complete** — the model card in the template's shape, and the S3 storage adapter.
+On top of Phases 1-8. Remaining: hardening (Phase 10).
 
 ## Requirements
 
@@ -162,6 +161,34 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## The card
+
+`core/card_builder.py` fills the shape
+[fixtures/model_card.template.json](fixtures/model_card.template.json) declares — an identity
+block, the meanings inline, and references for anything bulky. The template's internals belong
+to the team that consumes the card, so nothing here designs them.
+
+Meanings are inline; **evidence is a pointer, not a payload**, so example values never travel
+in the card. Every reference is `{ref_id, kind, pointer}` with an opaque pointer standing in
+for a key in whatever store downstream uses.
+
+Uncertainty is carried through rather than tidied away: a line that ended `unsure`, `open` or
+`set_aside` appears marked `settled: false`, and a question deliberately set aside appears in
+`open_items` with the reason it was.
+
+One version per finished session, incrementing from the highest already stored. Finishing
+twice does not mint a second version.
+
+## Storage
+
+Two adapters — the local filesystem and S3 — behind one `StoragePort`, held together by a
+contract suite that runs the same assertions against the local adapter, the S3 adapter under
+moto, and the in-memory fake. That test is what keeps the abstraction honest.
+
+The S3 adapter assumes bucket versioning, runs boto3 off the event loop, and retries only what
+is worth retrying: throttling and the 5xx family. A permissions problem is reported at once,
+since retrying it only wastes the manager's hour.
 
 ## The contract
 

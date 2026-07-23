@@ -163,8 +163,17 @@ class Runtime:
     # --- finishing ---------------------------------------------------------------
 
     def finish(self, session_id: str) -> SessionRuntime:
-        """Mark a session complete and schedule the card build. Returns at once."""
+        """Mark a session complete and schedule the card build. Returns at once.
+
+        Finishing twice is not an error and does not mint a second version: only the
+        first call schedules a build.
+        """
         runtime = self.get(session_id)
+
+        if runtime.card.status is not CardStatus.NOT_REQUESTED:
+            log.info("session.finish_repeated", session_id=session_id)
+            return runtime
+
         finished = runtime.active.session.finished(
             at=self._clock.now(), status=SessionStatus.COMPLETE
         )
