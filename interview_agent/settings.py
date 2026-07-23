@@ -57,6 +57,26 @@ class Settings(BaseSettings):
         gt=0,
         description="Per-call timeout for the LLM adapter, in seconds.",
     )
+    llm_base_url: str | None = Field(
+        default=None,
+        description="Override the provider endpoint, e.g. for a gateway or a local model.",
+    )
+    llm_temperature: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=2.0,
+        description="Zero everywhere. The notes are generated; the model is not creative.",
+    )
+    llm_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        description="Attempts per call for transient failures. Not for invalid output.",
+    )
+    llm_backoff_base_s: float = Field(
+        default=0.5,
+        gt=0,
+        description="First backoff wait; doubles each retry, with jitter.",
+    )
 
     max_note_text_chars: int = Field(
         default=600,

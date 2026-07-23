@@ -15,10 +15,17 @@ class FakeClock:
     past it, so an autosave interval can elapse in a microsecond.
     """
 
-    def __init__(self, start: datetime = EPOCH) -> None:
-        """Start the clock at ``start``."""
+    def __init__(self, start: datetime = EPOCH, *, auto_advance: bool = False) -> None:
+        """Start the clock at ``start``.
+
+        With ``auto_advance``, a sleep records itself and returns at once, moving the
+        clock forward — what a backoff test wants, where the waiting is the subject
+        rather than the schedule.
+        """
         self._now = start
+        self._auto_advance = auto_advance
         self._sleepers: list[tuple[datetime, asyncio.Event]] = []
+        self.sleeps: list[float] = []
 
     def now(self) -> datetime:
         """The current fake time."""
@@ -26,6 +33,12 @@ class FakeClock:
 
     async def sleep(self, seconds: float) -> None:
         """Block until the clock is advanced past ``seconds`` from now."""
+        self.sleeps.append(seconds)
+
+        if self._auto_advance:
+            self._now += timedelta(seconds=seconds)
+            return
+
         deadline = self._now + timedelta(seconds=seconds)
         event = asyncio.Event()
         self._sleepers.append((deadline, event))

@@ -78,10 +78,15 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "D100", "D103", "PLR2004", "ANN201"]
+# Tests stand in for untyped third-party boundaries and name their own stand-in
+# exception classes after the provider classes they replace.
+"tests/**" = ["S101", "D100", "D103", "PLR2004", "ANN201", "ANN401", "N818"]
 # The layout in PLAN.md mandates this module name; it is only ever imported
 # absolutely as `interview_agent.logging`, so it shadows nothing in practice.
 "interview_agent/logging.py" = ["A005"]
+# The whole job of this adapter is to deal with an untyped third-party boundary;
+# LiteLLM's response object has no published type.
+"interview_agent/adapters/llm_litellm.py" = ["ANN401"]
 
 [tool.ruff.lint.pylint]
 # The rule guards against positional-argument confusion; our wide signatures are

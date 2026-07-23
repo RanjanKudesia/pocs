@@ -22,6 +22,7 @@ from interview_agent.ports.graph_source import RawGraph
 from interview_agent.session.registry import SessionRegistry
 from interview_agent.session.working_copy import WorkingCopy
 from tests.fakes.fake_clock import FakeClock
+from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.fake_storage import FakeStorage
 
 # Set before any test module imports `interview_agent.main`, which builds a module-level
@@ -100,6 +101,12 @@ def checks(workbook: WorkbookData) -> DataChecks:
 def clock() -> FakeClock:
     """A clock the test drives; nothing in the suite waits on real time."""
     return FakeClock()
+
+
+@pytest.fixture
+def llm() -> FakeLLM:
+    """A scripted model. No test in this suite reaches a real one."""
+    return FakeLLM()
 
 
 @pytest.fixture

@@ -145,6 +145,12 @@ class UpstreamArtifactError(AdapterError):
     code = "upstream_artifact_error"
 
 
+class PromptError(InterviewAgentError):
+    """A prompt could not be loaded or rendered."""
+
+    code = "prompt_error"
+
+
 class LLMError(AdapterError):
     """The model call failed."""
 

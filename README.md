@@ -19,9 +19,9 @@ See [PLAN.md](PLAN.md) for the full brief and phase plan.
 
 ## Status
 
-**Phase 5 complete** — questions and coverage: the agenda the session works through, what
-to ask next, and when it can finish. On top of Phase 1's domain model and renderer, Phase 2's
-commit engine and session handling, Phase 3's validation and Phase 4's lookups. No API, no LLM.
+**Phase 6 complete** — the LLM boundary: one LiteLLM adapter, prompts as versioned files,
+structured output with a single repair attempt, and a scripted fake. On top of Phases 1-5.
+No agent graph yet, no API.
 
 ## Requirements
 
@@ -162,6 +162,27 @@ always explains the state.
 
 Saved documents store the starting state and the log rather than the current state — loading
 folds it back, so a document cannot disagree with its own history.
+
+## One model boundary
+
+`adapters/llm_litellm.py` is the only file that imports `litellm`, and an architecture test
+walks the source tree to keep it that way. Everything a model call needs to be safe lives
+there: temperature zero, JSON output, validation against the caller's own Pydantic model, and
+a clear split between what is worth retrying and what is not.
+
+- **Transient failures** — timeouts, 429s, 5xx — are retried up to `IA_LLM_MAX_ATTEMPTS` with
+  exponential backoff and jitter, waited through the injected clock so no test ever sleeps.
+- **An unusable reply** gets exactly **one** repair attempt, with the validation errors
+  appended, and is never retried beyond that. A model that cannot produce the shape twice
+  will not produce it on the fifth attempt.
+
+Prompts live in `agent/prompts/*.md`, each declaring its name, version and variables in a
+header. Rendering checks the variables both ways — a missing one *and* an unexpected one both
+fail before a model is called — and loading checks that every placeholder is declared and
+every declared variable is used. Prompts are files so a change to one shows up in a diff.
+
+Nothing downstream ever sees raw model output: `LLMResult.parsed` is already the caller's
+model, which is what keeps generated text out of the notes.
 
 ## The agenda is code, not model
 
