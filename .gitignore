@@ -25,3 +25,8 @@ build/
 # someone points it inside the repo)
 out/
 output/
+
+# Test/example fixtures — real-world .xlsx corpus and its rendered samples,
+# not source. Too large to commit; see download_more_excels.py to refetch.
+excels/
+md_samples/
