@@ -7,6 +7,7 @@ from the others fails here rather than in production.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -130,7 +131,8 @@ async def test_local_storage_leaves_no_temporary_file_behind(tmp_path: Path) -> 
 
     await storage.save("sessions/sess-1", DOCUMENT)
 
-    assert list(tmp_path.rglob("*.tmp")) == []
+    leftovers = await asyncio.to_thread(lambda: list(tmp_path.rglob("*.tmp")))
+    assert leftovers == []
 
 
 async def test_local_storage_rejects_a_key_that_escapes_the_root(tmp_path: Path) -> None:
