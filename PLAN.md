@@ -216,6 +216,26 @@ Honest caveat: until the real card structure arrives, layer 2 is string-level
 heuristics and layer 3 carries most of the weight. The loop stays safe anyway,
 because layer 4 catches misses at the next checkpoint and feeds them back.
 
+**Static vs AI, at a glance:**
+
+| Layer | Check | Static or AI |
+|---|---|---|
+| 1 | Dry-run patch (pointers, types, op validity) | Static — pure code (`jsonpatch`) |
+| 2 | Impact scan (references to the changed field) | Static — string scan now, dependency-graph walk later |
+| 3 | Analyzer (semantic conflict with other rules / report items) | **AI** — LLM call in the graph turn |
+| 4 | Validation checkpoint | Static, external (the FE-attached validator) |
+
+The static layers *gate* the AI layer: the analyzer never free-reads the whole
+card hunting for problems — it receives a short list of candidate sections from
+layers 1–2, which keeps it cheap, fast, and much less prone to hallucinated or
+missed conflicts. Static results are hard verdicts; the AI verdict is advisory
+(it picks apply-vs-MCQ, with the user and layer 4 above it).
+
+Migration rule: **anything that can be made static eventually is; AI keeps only
+what requires semantics.** E.g. once `RealCardAdapter` can parse formulas,
+"this formula references a deleted field" moves from a layer-3 opinion to a
+layer-2 fact.
+
 ## 6. The toolbelt
 
 The agent's tools — patch/JSON tooling first, since that is the heart of the
