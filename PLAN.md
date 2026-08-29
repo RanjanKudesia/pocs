@@ -162,6 +162,60 @@ user message
 - Multiple sessions run concurrently, one per category; graph state is
   rehydrated per turn from the session store.
 
+### 5.1 Breakage detection — how a change is checked against the rest of the card
+
+Four layers, cheapest and most deterministic first. Layers 1–2 find
+*candidates* for breakage, layer 3 *judges* them, layer 4 is *ground truth*.
+
+**Layer 1 — Structural (dry-run, deterministic).** `dry_run_patch` applies the
+ops to a copy before anything is real. Catches mechanical breakage: dangling
+JSON Pointers, type mismatches (a formula replaced by a number, an object where
+an array was), ops that depend on keys an earlier op in the same patch removed.
+Never wrong, but shallow.
+
+**Layer 2 — Relation scan (`impact_scan`, deterministic).** When a patch
+touches pointer `P`, scan the rest of the card for everything that *refers* to
+it:
+
+- *Phase 1 (`OpaqueJsonAdapter`)*: heuristic reference matching — the key
+  name, its value, and its path searched as strings across the card. Rename
+  `discount_rate` and it finds every formula string containing
+  `discount_rate`. Crude, but requires zero knowledge of the card's structure.
+- *Later (`RealCardAdapter`)*: a real **dependency graph** — parse the
+  formulas, know which rules read which fields, walk the graph transitively. A
+  change at node X returns the exact affected set, not string-match guesses.
+  This upgrade is the single biggest payoff of the adapter seam.
+
+**Layer 3 — Semantic judgment (the analyzer node, LLM).** Deterministic scans
+cannot see that "set minimum order to 50" quietly contradicts a rule saying
+"bulk pricing starts at 40 units." The analyzer takes the impact-scan hits,
+pulls *those specific sections* of the card into context (plus the open report
+items), and reasons about semantic conflict. Its verdict drives the router:
+
+- clean → apply, with preview + undo token;
+- conflicted → MCQ with the conflict spelled out: *"This breaks rule Y, which
+  assumes X. Options: (a) also update Y like so, (b) keep Y and scope your
+  change, (c) cancel."*
+
+**Layer 4 — The validation service (authoritative).** Everything above is
+pre-flight. The FE's validation run against the checkpoint is the real check;
+whatever layers 1–3 missed comes back as a report delta *into the same
+session*. On `report_updated`, the agent's first job is to correlate new
+failures with the patches applied since the previous checkpoint — "failure Z
+appeared after we changed W in v2, likely related" — using the patch audit
+trail (§4.1).
+
+Per user answer, the full path is:
+
+```
+draft patch → dry-run → impact scan → analyzer verdict → apply | MCQ
+                                                    …later: checkpoint → validation confirms
+```
+
+Honest caveat: until the real card structure arrives, layer 2 is string-level
+heuristics and layer 3 carries most of the weight. The loop stays safe anyway,
+because layer 4 catches misses at the next checkpoint and feeds them back.
+
 ## 6. The toolbelt
 
 The agent's tools — patch/JSON tooling first, since that is the heart of the
