@@ -59,6 +59,7 @@ report flows back into the same session.
 | Report lifecycle | Report attached at session creation **and** updatable mid-session (after each validation run). Agent picks up the delta and re-plans. |
 | Versioning | **Checkpoint-on-validation.** Patches accumulate on a working draft; the FE's "run validation" click calls our checkpoint endpoint, which freezes the draft as vN. Versions are immutable; undo works at patch level within the draft. |
 | LLM access | **LiteLLM** — assumed to be a proxy endpoint (base URL + API key + model name via env). *To confirm.* |
+| APIs | **FastAPI** (confirmed) — REST and WebSocket served from the same app. |
 
 ## 3. Stack
 
@@ -133,6 +134,47 @@ Placeholder fixtures (`fixtures/MODEL_CARD.sample.json`,
 `fixtures/CATEGORY_DATA.sample.json`) are invented for development and tests,
 clearly marked replaceable.
 
+### 4.4 Concurrency model
+
+One rule: **the draft is only ever mutated by one actor at a time, and every
+mutation is conditional.**
+
+- **One turn at a time per session.** Per-session serialization: WS messages,
+  proposal answers and report updates are processed strictly in order. A
+  message arriving mid-turn queues; the FE sees `state: busy`.
+- **Optimistic locking.** The draft carries a monotonically increasing
+  `revision`. Every write (patch, undo, checkpoint) is a DynamoDB conditional
+  write on the expected revision; a stale write fails loudly (`409`) instead
+  of clobbering. This holds even if the single-instance assumption is ever
+  violated — correctness never depends on in-process locks alone.
+- **Checkpoint semantics.** A checkpoint waits up to a configured timeout for
+  the in-flight turn to finish, else returns `409 turn_in_progress`. A
+  checkpoint with a **pending MCQ** is allowed — the draft is stable while the
+  graph is interrupted; the MCQ survives and continues against the new
+  version window.
+- **Report update mid-turn / during a pending MCQ**: accepted and stored
+  immediately, injected into agent context at the next turn boundary.
+- **Undo is an audit event, not an erasure.** Undo/revert are recorded as
+  patches themselves (kind `undo` / `revert`, ops = the inverse), so the
+  audit trail is append-only and the draft is always *base version + window
+  patches, in order*.
+
+### 4.5 Failure handling & idempotency
+
+- **Idempotency keys** (`Idempotency-Key` header) on `POST …/checkpoints` and
+  `POST …/report`. A retried or double-clicked request returns the original
+  result — never a duplicate version or report.
+- **LLM failure policy**: hard timeout per call, bounded retries with jitter
+  (max 2), then the turn fails visibly over WS. Never retry-forever, never
+  silently.
+- **Degraded mode**: if LiteLLM / the provider is down, chat is unavailable
+  but every REST read (card, versions, diffs, patches) keeps working. The FE
+  never loses access to the card because the LLM hiccuped.
+- **Bounded self-correction**: when the LLM emits an invalid patch (bad
+  pointer, wrong type), the dry-run error is fed back for at most 2 retries;
+  after that the agent tells the user it could not produce a valid patch,
+  with the errors.
+
 ## 5. Agent design (LangGraph)
 
 ```
@@ -161,6 +203,10 @@ user message
   and marks them addressed as the conversation resolves them.
 - Multiple sessions run concurrently, one per category; graph state is
   rehydrated per turn from the session store.
+- **Prompt injection**: the report and the card are external input. They are
+  fenced as *data* in prompts (never concatenated as instructions), and the
+  apply-policy gates — dry-run, MCQ, preview + undo — bound what any injected
+  text could cause even if the fencing fails.
 
 ### 5.1 Breakage detection — how a change is checked against the rest of the card
 
@@ -215,6 +261,32 @@ draft patch → dry-run → impact scan → analyzer verdict → apply | MCQ
 Honest caveat: until the real card structure arrives, layer 2 is string-level
 heuristics and layer 3 carries most of the weight. The loop stays safe anyway,
 because layer 4 catches misses at the next checkpoint and feeds them back.
+
+### 5.2 Convergence guard — what "fix it no matter what" honestly means
+
+What the system guarantees by construction, versus what no LLM-based system
+can promise:
+
+| Guaranteed (by construction) | Not guaranteeable |
+|---|---|
+| Card never becomes structurally invalid (dry-run gate) | Agent always finds the *right* fix |
+| Every change reversible and audited | Validation passes within N rounds |
+| Nothing applied silently against user intent (MCQ + preview + undo) | No oscillation ever occurs naturally |
+| Misses always surface at the next checkpoint (validator loop) | Fully autonomous fixing |
+
+The contract: **agent + human converge on the fix; the system makes
+convergence safe and pushed forward, not automatic.** Two mechanisms keep it
+from looping forever:
+
+- **Cross-checkpoint item tracking.** Report items are tracked across
+  versions. If the same item is still failing after `N` validated versions
+  (default 3), the agent stops proposing variations and escalates: it
+  summarises what was tried, why it believes each attempt failed, and asks
+  the user how to proceed.
+- **Oscillation detection.** Before applying, the patcher checks whether the
+  new ops' territory (pointer prefixes) intersects an earlier patch that a
+  later patch already reverted in this session. If so, it flags the loop to
+  the user ("we are about to redo what v2 undid") instead of applying.
 
 ## 6. The toolbelt
 
@@ -285,6 +357,20 @@ SK ∈  META            — session record, current draft pointer, agent/interru
 > data exceed it, blobs move to S3 with pointers in Dynamo. Deferred until we
 > see real sizes.
 
+### 7.4 Capacity & scale
+
+- Sessions are I/O-bound; a single instance comfortably runs **hundreds of
+  concurrent sessions**. The real ceiling is **LLM throughput** — provider
+  rate limits and latency — not CPU.
+- **Rate limiting + backpressure**: global and per-session caps on concurrent
+  LLM calls. Excess turns queue and the FE is told (`state: busy`). Bursts
+  degrade gracefully, not catastrophically.
+- **Design rule for multi-instance later**: no in-memory state that is not
+  rebuildable from DynamoDB. In-process locks and queues are conveniences;
+  *correctness* comes from conditional writes (§4.4). Going multi-instance is
+  then sticky WS routing at the load balancer — a deployment change, not a
+  rewrite.
+
 ## 8. Build order
 
 Each phase lands green (format, lint, types, tests) before the next starts.
@@ -293,13 +379,24 @@ Each phase lands green (format, lint, types, tests) before the next starts.
    apply / dry-run / diff / undo / checkpoint. The heaviest unit tests live
    here — it is the foundation everything else calls.
 2. **Sessions + REST + DynamoDB.** Session lifecycle against placeholder
-   fixtures; DynamoDB Local for dev, `moto` in tests.
-3. **WS chat, plain LLM.** Streaming, protocol, reconnection/resume. No tools
-   yet — just conversation over the report.
+   fixtures; DynamoDB Local for dev, `moto` in tests. Includes the
+   concurrency substrate from §4.4 — optimistic locking on the draft
+   revision, per-session locks, checkpoint semantics — and idempotency keys
+   on checkpoints and reports (§4.5).
+3. **WS chat, plain LLM.** Streaming, protocol, reconnection/resume, and
+   per-session turn serialization. Plus the LLM failure policy and degraded
+   mode (§4.5) and backpressure (§7.4). No tools yet — just conversation over
+   the report.
 4. **LangGraph agent + toolbelt + interrupts.** The MCQ/approval loop, the
-   apply policy, impact scanning. Graph tested with a scripted fake LLM.
+   apply policy, impact scanning, the convergence guard (§5.2), bounded
+   patch self-correction, and prompt-injection fencing. Graph tested with a
+   scripted fake LLM.
 5. **Report lifecycle + hardening.** Mid-session report updates, item
-   tracking, limits, audit polish, docs.
+   tracking, limits, docs, and observability: structured logs with
+   session/turn ids, per-turn tracing (OTel or LangSmith), token + cost
+   metrics per session — and an **eval suite** of scripted refinement
+   scenarios once the real card arrives (fake-LLM tests prove plumbing; only
+   evals prove agent quality).
 
 ### The development boundary
 
