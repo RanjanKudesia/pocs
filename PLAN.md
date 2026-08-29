@@ -1,8 +1,9 @@
 # Refinement Service — Plan
 
-> **Status: draft under discussion.** This document is the working plan; it gets
-> updated as decisions are made. Nothing here is frozen until we start building
-> the phase it belongs to.
+> **Status: built.** All five phases of §8 are implemented and green against
+> the placeholder fixtures; see README for the run/verify record. The document
+> stays the design reference; §8's development boundary (real card arrives →
+> fixtures swap, `RealCardAdapter`, prompt tuning, evals) is the open work.
 
 ## 1. What we are building
 

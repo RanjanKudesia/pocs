@@ -21,7 +21,15 @@ class Settings(BaseSettings):
     # how long a checkpoint waits for an in-flight turn (PLAN.md 4.4)
     checkpoint_lock_timeout_s: float = 5.0
 
-    # LiteLLM (used from phase 3 onward)
+    # LiteLLM proxy (chat is degraded-unavailable until these are set)
     litellm_base_url: str | None = None
     litellm_api_key: str | None = None
     litellm_model: str = "claude-sonnet-5"
+    llm_timeout_s: float = 60.0
+    llm_max_retries: int = 2
+
+    # chat behavior
+    max_message_chars: int = 8000
+    escalate_after: int = 3
+    draft_retries: int = 2
+    history_limit: int = 10

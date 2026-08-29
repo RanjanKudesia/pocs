@@ -33,6 +33,8 @@ class _Session:
     patches: list[AppliedPatch] = field(default_factory=list)
     reports: dict[int, Json] = field(default_factory=dict)
     idempotency: dict[str, Json] = field(default_factory=dict)
+    messages: list[Json] = field(default_factory=list)
+    agent_state: Json = field(default_factory=dict)
 
 
 class MemorySessionStore:
@@ -65,6 +67,7 @@ class MemorySessionStore:
             draft_revision=1,
             patch_count=0,
             report_count=1,
+            message_count=0,
         )
         card = copy.deepcopy(model_card)
         self._sessions[session_id] = _Session(
@@ -159,6 +162,24 @@ class MemorySessionStore:
 
     async def list_patches(self, session_id: str) -> list[AppliedPatch]:
         return list(self._get(session_id).patches)
+
+    async def append_message(self, session_id: str, message: Json, *, now: datetime) -> int:
+        s = self._get(session_id)
+        seq = s.meta.message_count + 1
+        s.messages.append(
+            {"seq": seq, "created_at": now.isoformat(), "body": copy.deepcopy(message)}
+        )
+        s.meta = replace(s.meta, message_count=seq)
+        return seq
+
+    async def list_messages(self, session_id: str) -> list[Json]:
+        return copy.deepcopy(self._get(session_id).messages)
+
+    async def get_agent_state(self, session_id: str) -> Json:
+        return copy.deepcopy(self._get(session_id).agent_state)
+
+    async def put_agent_state(self, session_id: str, state: Json) -> None:
+        self._get(session_id).agent_state = copy.deepcopy(state)
 
     async def ping(self) -> None:
         return None

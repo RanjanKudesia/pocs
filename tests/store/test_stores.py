@@ -79,12 +79,13 @@ async def test_create_and_read_back(store: SessionStore) -> None:
     await make_session(store)
     meta = await store.get_meta("s1")
     assert meta.category == "beverages"
-    assert (meta.version_count, meta.draft_revision, meta.patch_count, meta.report_count) == (
-        1,
-        1,
-        0,
-        1,
-    )
+    assert (
+        meta.version_count,
+        meta.draft_revision,
+        meta.patch_count,
+        meta.report_count,
+        meta.message_count,
+    ) == (1, 1, 0, 1, 0)
     assert await store.get_card("s1", 1) == CARD
     assert await store.get_card("s1", "draft") == CARD
     assert await store.get_category_data("s1") == DATA
@@ -222,3 +223,41 @@ async def test_add_report_and_idempotency(store: SessionStore) -> None:
 
 async def test_ping(store: SessionStore) -> None:
     await store.ping()
+
+
+# ------------------------------------------------------- messages + agent state
+
+
+async def test_messages_append_and_list(store: SessionStore) -> None:
+    await make_session(store)
+    s1 = await store.append_message("s1", {"role": "user", "text": "hi"}, now=NOW)
+    s2 = await store.append_message("s1", {"role": "assistant", "text": "hello"}, now=NOW)
+    assert (s1, s2) == (1, 2)
+    msgs = await store.list_messages("s1")
+    assert [m["seq"] for m in msgs] == [1, 2]
+    assert msgs[0]["body"] == {"role": "user", "text": "hi"}
+    assert (await store.get_meta("s1")).message_count == 2
+
+
+async def test_messages_unknown_session(store: SessionStore) -> None:
+    with pytest.raises(SessionNotFound):
+        await store.append_message("nope", {}, now=NOW)
+    with pytest.raises(SessionNotFound):
+        await store.list_messages("nope")
+
+
+async def test_agent_state_roundtrip(store: SessionStore) -> None:
+    await make_session(store)
+    assert await store.get_agent_state("s1") == {}
+    state = {"pending_proposal": {"id": "p1"}, "report_items": {"f1": {"fails": 2}}}
+    await store.put_agent_state("s1", state)
+    assert await store.get_agent_state("s1") == state
+    await store.put_agent_state("s1", {})
+    assert await store.get_agent_state("s1") == {}
+
+
+async def test_agent_state_unknown_session(store: SessionStore) -> None:
+    with pytest.raises(SessionNotFound):
+        await store.get_agent_state("nope")
+    with pytest.raises(SessionNotFound):
+        await store.put_agent_state("nope", {})

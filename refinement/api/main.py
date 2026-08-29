@@ -9,6 +9,7 @@ import boto3
 
 from refinement.api.app import create_app
 from refinement.config import Settings
+from refinement.llm.client import LiteLlmClient, LlmClient, UnconfiguredLlm
 from refinement.store.base import SessionStore
 from refinement.store.dynamo import DynamoSessionStore
 from refinement.store.memory import MemorySessionStore
@@ -25,5 +26,17 @@ def build_store(settings: Settings) -> SessionStore:
     return DynamoSessionStore(client, settings.dynamo_table)
 
 
+def build_llm(settings: Settings) -> LlmClient:
+    if settings.litellm_base_url and settings.litellm_api_key:
+        return LiteLlmClient(
+            base_url=settings.litellm_base_url,
+            api_key=settings.litellm_api_key,
+            model=settings.litellm_model,
+            timeout_s=settings.llm_timeout_s,
+            max_retries=settings.llm_max_retries,
+        )
+    return UnconfiguredLlm()
+
+
 settings = Settings()
-app = create_app(build_store(settings), settings)
+app = create_app(build_store(settings), settings, llm=build_llm(settings))

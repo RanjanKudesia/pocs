@@ -24,6 +24,7 @@ class SessionSummary(BaseModel):
     draft_revision: int
     patch_count: int
     report_count: int
+    message_count: int
 
     @classmethod
     def from_meta(cls, meta: SessionMeta) -> SessionSummary:
@@ -35,6 +36,7 @@ class SessionSummary(BaseModel):
             draft_revision=meta.draft_revision,
             patch_count=meta.patch_count,
             report_count=meta.report_count,
+            message_count=meta.message_count,
         )
 
 

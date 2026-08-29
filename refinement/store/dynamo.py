@@ -3,7 +3,8 @@
 Single-table layout:
 
     PK = SESSION#{id}
-    SK = META | DRAFT | DATA | VERSION#{n} | PATCH#{seq} | REPORT#{n} | IDEMP#...
+    SK = META | DRAFT | DATA | AGENT | VERSION#{n} | PATCH#{seq} | REPORT#{n}
+         | MSG#{seq} | IDEMP#...
 
 Design notes:
 - JSON blobs (card, data, reports, ops) are stored as json.dumps strings --
@@ -79,6 +80,10 @@ def _report_sk(n: int) -> str:
     return f"REPORT#{n:08d}"
 
 
+def _msg_sk(seq: int) -> str:
+    return f"MSG#{seq:08d}"
+
+
 class DynamoSessionStore:
     def __init__(self, client: DynamoDBClient, table_name: str) -> None:
         self._client = client
@@ -129,6 +134,7 @@ class DynamoSessionStore:
             draft_revision=int(item["draft_revision"]["N"]),
             patch_count=int(item["patch_count"]["N"]),
             report_count=int(item["report_count"]["N"]),
+            message_count=int(item["message_count"]["N"]),
         )
 
     def _get_idemp(self, session_id: str, kind: str, key: str) -> int | None:
@@ -192,6 +198,7 @@ class DynamoSessionStore:
                         "draft_revision": {"N": "1"},
                         "patch_count": {"N": "0"},
                         "report_count": {"N": "1"},
+                        "message_count": {"N": "0"},
                     },
                     "ConditionExpression": "attribute_not_exists(PK)",
                 }
@@ -253,6 +260,7 @@ class DynamoSessionStore:
             draft_revision=1,
             patch_count=0,
             report_count=1,
+            message_count=0,
         )
 
     async def list_sessions(self) -> list[SessionMeta]:
@@ -527,6 +535,81 @@ class DynamoSessionStore:
             patch_from_dict(json.loads(item["body"]["S"]))
             for item in self._query_prefix(session_id, "PATCH#")
         ]
+
+    async def append_message(self, session_id: str, message: Json, *, now: datetime) -> int:
+        return await asyncio.to_thread(self._append_message_sync, session_id, message, now)
+
+    def _append_message_sync(self, session_id: str, message: Json, now: datetime) -> int:
+        meta = self._meta_from_item(self._require_item(session_id, "META"))
+        seq = meta.message_count + 1
+        pk = _pk(session_id)
+        items: list[TransactWriteItemTypeDef] = [
+            {
+                "Update": {
+                    "TableName": self._table,
+                    "Key": {"PK": {"S": pk}, "SK": {"S": "META"}},
+                    "UpdateExpression": "SET message_count = :n",
+                    "ConditionExpression": "message_count = :old",
+                    "ExpressionAttributeValues": {
+                        ":n": {"N": str(seq)},
+                        ":old": {"N": str(meta.message_count)},
+                    },
+                }
+            },
+            {
+                "Put": {
+                    "TableName": self._table,
+                    "Item": {
+                        "PK": {"S": pk},
+                        "SK": {"S": _msg_sk(seq)},
+                        "body": {"S": json.dumps(message)},
+                        "created_at": {"S": now.isoformat()},
+                    },
+                    "ConditionExpression": "attribute_not_exists(SK)",
+                }
+            },
+        ]
+        try:
+            self._client.transact_write_items(TransactItems=items)
+        except self._client.exceptions.TransactionCanceledException as exc:
+            raise RevisionConflict("message write lost a race") from exc
+        return seq
+
+    async def list_messages(self, session_id: str) -> list[Json]:
+        return await asyncio.to_thread(self._list_messages_sync, session_id)
+
+    def _list_messages_sync(self, session_id: str) -> list[Json]:
+        self._require_item(session_id, "META")
+        return [
+            {
+                "seq": int(item["SK"]["S"].removeprefix("MSG#")),
+                "created_at": item["created_at"]["S"],
+                "body": json.loads(item["body"]["S"]),
+            }
+            for item in self._query_prefix(session_id, "MSG#")
+        ]
+
+    async def get_agent_state(self, session_id: str) -> Json:
+        def read() -> Json:
+            self._require_item(session_id, "META")
+            item = self._get_item(session_id, "AGENT")
+            return json.loads(item["body"]["S"]) if item is not None else {}
+
+        return await asyncio.to_thread(read)
+
+    async def put_agent_state(self, session_id: str, state: Json) -> None:
+        def write() -> None:
+            self._require_item(session_id, "META")
+            self._client.put_item(
+                TableName=self._table,
+                Item={
+                    "PK": {"S": _pk(session_id)},
+                    "SK": {"S": "AGENT"},
+                    "body": {"S": json.dumps(state)},
+                },
+            )
+
+        await asyncio.to_thread(write)
 
     async def ping(self) -> None:
         await asyncio.to_thread(lambda: self._client.describe_table(TableName=self._table))

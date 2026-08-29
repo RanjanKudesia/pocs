@@ -11,10 +11,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import JsonValue
 
+from refinement.adapter import OpaqueJsonAdapter
+from refinement.agent.service import TurnService
 from refinement.api.locks import SessionLocks, TurnInProgress
 from refinement.api.schemas import (
     CardResponse,
@@ -27,9 +29,11 @@ from refinement.api.schemas import (
     SessionSummary,
     VersionEntry,
 )
+from refinement.api.ws import ConnectionRegistry, handle_ws
 from refinement.config import Settings
 from refinement.engine import diff as engine_diff
 from refinement.engine.model import Json
+from refinement.llm.client import LlmClient, UnconfiguredLlm
 from refinement.store.base import (
     CardRef,
     ReportNotFound,
@@ -60,12 +64,24 @@ def _parse_ref(raw: str) -> CardRef:
 
 
 def create_app(
-    store: SessionStore, settings: Settings, locks: SessionLocks | None = None
+    store: SessionStore,
+    settings: Settings,
+    locks: SessionLocks | None = None,
+    llm: LlmClient | None = None,
 ) -> FastAPI:
     app = FastAPI(title="refinement-service", version="0.1.0")
     app.state.store = store
     app.state.settings = settings
     app.state.locks = locks or SessionLocks()
+    app.state.registry = ConnectionRegistry()
+    app.state.turn_service = TurnService(
+        store,
+        llm if llm is not None else UnconfiguredLlm(),
+        OpaqueJsonAdapter(),
+        escalate_after=settings.escalate_after,
+        history_limit=settings.history_limit,
+        draft_retries=settings.draft_retries,
+    )
 
     def get_store() -> SessionStore:
         return store
@@ -179,6 +195,10 @@ def create_app(
             for p in await store.list_patches(session_id)
         ]
 
+    @app.get("/sessions/{session_id}/messages")
+    async def list_messages(session_id: str, store: Store) -> JSONResponse:
+        return JSONResponse(content=await store.list_messages(session_id))
+
     # ------------------------------------------------- checkpoints and reports
 
     @app.post(
@@ -195,6 +215,8 @@ def create_app(
             version, card = await store.create_checkpoint(
                 session_id, idempotency_key=idempotency_key, now=_now()
             )
+        registry: ConnectionRegistry = app.state.registry
+        await registry.broadcast(session_id, {"type": "checkpoint_created", "version": version})
         return CheckpointResponse(version=version, card=card)
 
     @app.post("/sessions/{session_id}/report", status_code=202, response_model=ReportAccepted)
@@ -207,6 +229,8 @@ def create_app(
         check_size(body, "report")
         await store.get_meta(session_id)
         n = await store.add_report(session_id, body, idempotency_key=idempotency_key, now=_now())
+        registry: ConnectionRegistry = app.state.registry
+        await registry.broadcast(session_id, {"type": "report_received", "report": n})
         return ReportAccepted(report=n)
 
     @app.get("/sessions/{session_id}/report", response_model=None)
@@ -216,6 +240,20 @@ def create_app(
         which: int | Literal["latest"] = "latest" if n == "latest" else int(n)
         report = await store.get_report(session_id, which)
         return JSONResponse(content=report)
+
+    # --------------------------------------------------------------- websocket
+
+    @app.websocket("/sessions/{session_id}/ws")
+    async def session_ws(ws: WebSocket, session_id: str) -> None:
+        await handle_ws(
+            ws,
+            session_id,
+            store=store,
+            service=app.state.turn_service,
+            locks=app.state.locks,
+            registry=app.state.registry,
+            max_message_chars=settings.max_message_chars,
+        )
 
     # ------------------------------------------------------------------ health
 

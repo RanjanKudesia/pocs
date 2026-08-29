@@ -9,22 +9,29 @@ history with `main` or the other POCs.
 
 ## Status
 
-Build order (PLAN.md §8): **phases 1–2 complete and green.**
+Build order (PLAN.md §8): **all five phases complete and green** against the
+placeholder fixtures. The remaining work is the development boundary itself:
+when the real `MODEL_CARD.json` arrives — swap fixtures, implement
+`RealCardAdapter`, tune prompts, add the eval suite (PLAN.md §8).
 
 | Phase | | |
 |---|---|---|
 | 1 | Patch engine — dry-run / apply / undo / revert / diff / checkpoint, append-only audit | ✅ |
 | 2 | Sessions + REST + DynamoDB — optimistic locking, idempotency keys, checkpoint lock | ✅ |
-| 3 | WS chat, plain LLM (LiteLLM), degraded mode | next |
-| 4 | LangGraph agent + toolbelt + MCQ interrupts + convergence guard | — |
-| 5 | Hardening + observability + evals | — |
+| 3 | WS chat — typed envelopes, streaming, turn serialization, LiteLLM client with bounded retries + degraded mode | ✅ |
+| 4 | LangGraph agent — intake/draft/check/apply graph, MCQ proposals that survive restarts, bounded self-correction, oscillation guard, escalation, injection fencing | ✅ |
+| 5 | Hardening — report-item tracking across validations, per-turn structured logs, token metrics, size limits, broadcasts | ✅ |
 
 ```
 ruff format --check .   clean
 ruff check .            clean
-mypy (strict)           23 files, no issues
-pytest                  67 passed
+mypy (strict)           38 files, no issues
+pytest                  120 passed
 ```
+
+Chat runs **degraded-unavailable** until a LiteLLM proxy is configured
+(`REFINEMENT_LITELLM_BASE_URL` + `REFINEMENT_LITELLM_API_KEY`) — WS connects
+and REST works fully; turns return `llm_unavailable`.
 
 ## Run
 
@@ -51,12 +58,26 @@ All settings are env vars with the `REFINEMENT_` prefix — see
 ## Layout
 
 ```
-refinement/engine/   RFC 6902 patch engine (pure, no I/O)     PLAN.md §4.1
-refinement/store/    session stores: memory + DynamoDB        PLAN.md §7.3
-refinement/api/      FastAPI REST surface                     PLAN.md §7.1
-fixtures/            placeholder MODEL_CARD / CATEGORY_DATA   PLAN.md §4.3
-tests/               67 tests; the store suite runs against both backends
+refinement/engine/   RFC 6902 patch engine (pure, no I/O)       PLAN.md §4.1
+refinement/store/    session stores: memory + DynamoDB          PLAN.md §7.3
+refinement/adapter.py  the adapter seam + impact/oscillation    PLAN.md §4.3, §5.1–5.2
+refinement/llm/      LiteLLM proxy client + FakeLlm             PLAN.md §4.5
+refinement/agent/    LangGraph turn graph, prompts, TurnService PLAN.md §5–6
+refinement/api/      FastAPI REST + WebSocket surface           PLAN.md §7.1–7.2
+fixtures/            placeholder MODEL_CARD / CATEGORY_DATA     PLAN.md §4.3
+tests/               120 tests; store suite runs against both backends,
+                     agent + WS suites run on a scripted FakeLlm
 ```
+
+## WebSocket protocol (summary)
+
+Connect to `/sessions/{id}/ws`. Every server frame carries a per-connection
+`seq`. Client sends `user_message {text}` and
+`proposal_answer {proposal_id, option_id | text}`; server sends `state`,
+`assistant_delta`/`assistant_message`, `proposal`, `patch_applied`,
+`checkpoint_created`, `report_received`, `report_updated`, `error`. The
+connect snapshot includes any pending MCQ, so reconnects resume cleanly —
+full shapes in [refinement/api/ws.py](refinement/api/ws.py).
 
 ## Licence
 

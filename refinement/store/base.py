@@ -30,6 +30,7 @@ class SessionMeta:
     draft_revision: int
     patch_count: int
     report_count: int
+    message_count: int
 
 
 @dataclass(frozen=True)
@@ -109,5 +110,23 @@ class SessionStore(Protocol):
     async def get_report(self, session_id: str, n: int | Literal["latest"]) -> Json: ...
 
     async def list_patches(self, session_id: str) -> list[AppliedPatch]: ...
+
+    async def append_message(self, session_id: str, message: Json, *, now: datetime) -> int:
+        """Persist one chat message (opaque JSON body); returns its seq."""
+        ...
+
+    async def list_messages(self, session_id: str) -> list[Json]:
+        """Chat history in order; each entry carries seq/created_at/body."""
+        ...
+
+    async def get_agent_state(self, session_id: str) -> Json:
+        """Agent scratch state (pending proposal, item tracking, metrics). {} if unset.
+
+        Written only inside a held turn lock (PLAN.md 4.4), so the write is
+        unconditional by design.
+        """
+        ...
+
+    async def put_agent_state(self, session_id: str, state: Json) -> None: ...
 
     async def ping(self) -> None: ...
