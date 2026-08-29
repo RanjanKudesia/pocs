@@ -1,0 +1,50 @@
+[project]
+name = "refinement-service"
+version = "0.1.0"
+description = "Agentic model-card refinement service: REST + WebSocket backend"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jsonpatch>=1.33",
+    "boto3>=1.34",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+    "moto[dynamodb]>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "boto3-stubs[dynamodb]>=1.34",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["refinement"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["refinement", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["jsonpatch", "jsonpointer", "moto", "moto.*"]
+ignore_missing_imports = true

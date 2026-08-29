@@ -118,9 +118,9 @@ All structure-specific knowledge lives behind one interface:
 
 ```python
 class CardAdapter(Protocol):
-    def validate(self, card: Json) -> list[Issue]: ...        # structural/domain checks
+    def validate(self, card: Json) -> list[Issue]: ...  # structural/domain checks
     def dependencies(self, card: Json, pointer: str) -> list[str]: ...  # what references this?
-    def summarize(self, card: Json) -> str: ...               # card overview for agent context
+    def summarize(self, card: Json) -> str: ...  # card overview for agent context
 ```
 
 Phase 1 ships **`OpaqueJsonAdapter`**: structural JSON checks and a generic

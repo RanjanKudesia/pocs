@@ -1,0 +1,19 @@
+{
+  "_placeholder": "Invented fixture. Replaced verbatim when the real MODEL_CARD.json arrives; nothing in the service depends on this structure.",
+  "category": "beverages",
+  "fields": {
+    "price": {"type": "number", "unit": "INR", "description": "Retail price per unit"},
+    "cost": {"type": "number", "unit": "INR", "description": "Landed cost per unit"},
+    "quantity": {"type": "integer", "description": "Units per order line"}
+  },
+  "formulas": {
+    "margin": "(price - cost) / price",
+    "line_total": "price * quantity",
+    "bulk_discount": "line_total * 0.10 if quantity >= 40 else 0"
+  },
+  "rules": [
+    {"id": "min-order", "description": "Minimum order quantity", "condition": "quantity >= 10"},
+    {"id": "healthy-margin", "description": "Margin must stay above 15%", "condition": "margin >= 0.15"},
+    {"id": "bulk-threshold", "description": "Bulk pricing starts at 40 units", "condition": "quantity >= 40"}
+  ]
+}

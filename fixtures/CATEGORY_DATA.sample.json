@@ -1,0 +1,9 @@
+{
+  "_placeholder": "Invented fixture. Replaced verbatim when the real CATEGORY_DATA.json arrives.",
+  "category": "beverages",
+  "products": [
+    {"sku": "BEV-001", "name": "Cola 300ml", "price": 40, "cost": 28},
+    {"sku": "BEV-002", "name": "Lemonade 500ml", "price": 60, "cost": 45},
+    {"sku": "BEV-003", "name": "Iced Tea 250ml", "price": 55, "cost": 39}
+  ]
+}
