@@ -41,6 +41,7 @@ class TurnContext:
     card: Json
     audit: list[AppliedPatch]
     report_summary: str
+    data_summary: str
     history: str
     escalations: list[str] = field(default_factory=list)
     draft_retries: int = 2
@@ -81,7 +82,9 @@ def build_turn_graph(ctx: TurnContext) -> CompiledStateGraph[TurnState, None, Tu
     async def intake(state: TurnState) -> TurnState:
         out = await ask_json(
             ctx.llm,
-            prompts.intake(card_summary, ctx.report_summary, state["request"], ctx.escalations),
+            prompts.intake(
+                card_summary, ctx.report_summary, ctx.history, state["request"], ctx.escalations
+            ),
         )
         intent = out.get("intent")
         if intent not in ("change", "ambiguous", "question"):
@@ -94,7 +97,9 @@ def build_turn_graph(ctx: TurnContext) -> CompiledStateGraph[TurnState, None, Tu
         card_json = json.dumps(ctx.card, indent=1)
         for _ in range(ctx.draft_retries + 1):
             try:
-                out = await ask_json(ctx.llm, prompts.draft(card_json, state["request"], feedback))
+                out = await ask_json(
+                    ctx.llm, prompts.draft(card_json, ctx.history, state["request"], feedback)
+                )
             except LlmProtocolError as exc:
                 return {"error": str(exc)}
             ops = out.get("ops")
@@ -171,7 +176,12 @@ def build_turn_graph(ctx: TurnContext) -> CompiledStateGraph[TurnState, None, Tu
         chunks: list[str] = []
         async for delta in ctx.llm.stream(
             prompts.respond(
-                card_summary, ctx.report_summary, ctx.history, state["request"], ctx.escalations
+                card_summary,
+                ctx.data_summary,
+                ctx.report_summary,
+                ctx.history,
+                state["request"],
+                ctx.escalations,
             )
         ):
             chunks.append(delta)

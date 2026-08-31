@@ -303,6 +303,21 @@ class DynamoSessionStore:
             lambda: json.loads(self._require_item(session_id, "DATA")["body"]["S"])
         )
 
+    async def put_category_data(self, session_id: str, data: Json) -> None:
+        # phase-2 primitive; see SessionStore.put_category_data
+        def write() -> None:
+            self._require_item(session_id, "META")
+            self._client.put_item(
+                TableName=self._table,
+                Item={
+                    "PK": {"S": _pk(session_id)},
+                    "SK": {"S": "DATA"},
+                    "body": {"S": json.dumps(data)},
+                },
+            )
+
+        await asyncio.to_thread(write)
+
     async def get_draft(self, session_id: str) -> Draft:
         return await asyncio.to_thread(self._get_draft_sync, session_id)
 

@@ -13,6 +13,9 @@ Build order (PLAN.md §8): **all five phases complete and green** against the
 placeholder fixtures. The remaining work is the development boundary itself:
 when the real `MODEL_CARD.json` arrives — swap fixtures, implement
 `RealCardAdapter`, tune prompts, add the eval suite (PLAN.md §8).
+**[HANDOFF.md](HANDOFF.md) is the work ledger for the next session**: the
+ranked remaining work, honest gap list, and the phase-2 data-refinement
+design (groundwork present, deliberately not enabled).
 
 | Phase | | |
 |---|---|---|
@@ -26,7 +29,7 @@ when the real `MODEL_CARD.json` arrives — swap fixtures, implement
 ruff format --check .   clean
 ruff check .            clean
 mypy (strict)           38 files, no issues
-pytest                  120 passed
+pytest                  126 passed
 ```
 
 Chat runs **degraded-unavailable** until a LiteLLM proxy is configured
@@ -65,7 +68,7 @@ refinement/llm/      LiteLLM proxy client + FakeLlm             PLAN.md §4.5
 refinement/agent/    LangGraph turn graph, prompts, TurnService PLAN.md §5–6
 refinement/api/      FastAPI REST + WebSocket surface           PLAN.md §7.1–7.2
 fixtures/            placeholder MODEL_CARD / CATEGORY_DATA     PLAN.md §4.3
-tests/               120 tests; store suite runs against both backends,
+tests/               126 tests; store suite runs against both backends,
                      agent + WS suites run on a scripted FakeLlm
 ```
 

@@ -195,6 +195,11 @@ def create_app(
             for p in await store.list_patches(session_id)
         ]
 
+    @app.get("/sessions/{session_id}/data")
+    async def get_category_data(session_id: str, store: Store) -> JSONResponse:
+        # read-only in phase 1; data-write endpoints arrive with phase 2 (HANDOFF.md)
+        return JSONResponse(content=await store.get_category_data(session_id))
+
     @app.get("/sessions/{session_id}/messages")
     async def list_messages(session_id: str, store: Store) -> JSONResponse:
         return JSONResponse(content=await store.list_messages(session_id))
@@ -237,7 +242,16 @@ def create_app(
     async def get_report(
         session_id: str, store: Store, n: str = Query(default="latest")
     ) -> Response:
-        which: int | Literal["latest"] = "latest" if n == "latest" else int(n)
+        if n == "latest":
+            which: int | Literal["latest"] = "latest"
+        else:
+            try:
+                which = int(n)
+            except ValueError:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"report n must be 'latest' or a positive integer, got {n!r}",
+                ) from None
         report = await store.get_report(session_id, which)
         return JSONResponse(content=report)
 

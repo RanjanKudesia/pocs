@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 60.0
     llm_max_retries: int = 2
 
+    # PHASE 2 (PLAN.md 9): category-data refinement. Groundwork only -- the
+    # flag exists but nothing honors it yet; flipping it does nothing until
+    # phase 2 lands. See HANDOFF.md.
+    enable_data_refinement: bool = False
+
     # chat behavior
     max_message_chars: int = 8000
     escalate_after: int = 3

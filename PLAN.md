@@ -412,6 +412,9 @@ Additive only — no redesign.
 
 ## 9. Later: data refinement (product phase 2)
 
+> Groundwork (flag, store primitive, read endpoint) is in place; the
+> implementation checklist and its NOT-NOW status live in HANDOFF.md.
+
 When `CATEGORY_DATA.json` becomes mutable, it goes through the **same** patch
 engine, checkpoint model, and adapter seam — a `DataAdapter` alongside
 `CardAdapter`, and the write-path tools pointed at a second document. The

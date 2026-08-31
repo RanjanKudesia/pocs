@@ -94,7 +94,9 @@ async def test_direct_change_applies_and_audits() -> None:
     assert len(applied) == 1 and applied[0]["seq"] == 1
     draft = await store.get_draft("s1")
     assert draft.card["rules"][0]["condition"] == "margin >= 0.10"
-    assert (await store.list_patches("s1"))[0].rationale.startswith("Lowered")
+    audit = await store.list_patches("s1")
+    assert audit[0].rationale.startswith("Lowered")
+    assert audit[0].source_message_id == "msg-1"  # linked to the triggering message
     # chat history: user + assistant persisted
     roles = [m["body"]["role"] for m in await store.list_messages("s1")]
     assert roles == ["user", "assistant"]
@@ -288,6 +290,31 @@ async def test_llm_down_is_visible_and_rest_state_unharmed() -> None:
     # degraded mode: the store (REST's backing) still serves everything
     assert (await store.get_card("s1", "draft")) == CARD
     assert (await store.get_meta("s1")).version_count == 1
+
+
+async def test_mcq_restored_when_answer_turn_dies() -> None:
+    store = await make_store()
+    events = Events()
+    fake = FakeLlm(replies=[INTAKE_CHANGE, GOOD_OPS, CONFLICT])
+    svc = service(store, fake)
+    await svc.run_user_message("s1", "lower margin floor", events)
+    pid = str(events.of("proposal")[0]["proposal_id"])
+
+    fake.replies = []
+    fake.fail_with = LlmUnavailable("proxy down")
+    events2 = Events()
+    await svc.run_proposal_answer("s1", pid, "update-both", None, events2)
+    assert events2.of("error")[0]["code"] == "llm_unavailable"
+    # the user's pending decision was NOT silently lost
+    restored = (await store.get_agent_state("s1"))["pending_proposal"]
+    assert restored["id"] == pid
+
+    # and answering again once the LLM is back works
+    fake.fail_with = None
+    fake.replies = [GOOD_OPS, NO_CONFLICT]
+    events3 = Events()
+    await svc.run_proposal_answer("s1", pid, "update-both", None, events3)
+    assert len(events3.of("patch_applied")) == 1
 
 
 async def test_metrics_accumulate_per_session() -> None:

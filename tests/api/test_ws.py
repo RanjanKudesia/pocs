@@ -161,6 +161,16 @@ def test_bad_messages_get_typed_errors(client: TestClient) -> None:
         assert ws.receive_json()["code"] == "message_too_long"
 
 
+def test_invalid_json_frame_keeps_connection_alive(client: TestClient) -> None:
+    sid = make_session(client)
+    with client.websocket_connect(f"/sessions/{sid}/ws") as ws:
+        ws.receive_json()
+        ws.send_text("this is not json {")
+        assert ws.receive_json()["code"] == "bad_message"
+        ws.send_json({"type": "user_message", "text": "x" * 51})  # still alive
+        assert ws.receive_json()["code"] == "message_too_long"
+
+
 def test_llm_unconfigured_is_degraded_not_dead(client: TestClient) -> None:
     # note: `client` here has a FakeLlm with no replies -> use a fresh app without llm
     app = create_app(MemorySessionStore(), Settings())

@@ -225,6 +225,16 @@ async def test_ping(store: SessionStore) -> None:
     await store.ping()
 
 
+async def test_put_category_data_roundtrip(store: SessionStore) -> None:
+    # phase-2 primitive: replace data wholesale (no draft/version machinery yet)
+    await make_session(store)
+    new_data = {"products": [{"sku": "Y", "price": 99}]}
+    await store.put_category_data("s1", new_data)
+    assert await store.get_category_data("s1") == new_data
+    with pytest.raises(SessionNotFound):
+        await store.put_category_data("nope", {})
+
+
 # ------------------------------------------------------- messages + agent state
 
 

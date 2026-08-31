@@ -115,7 +115,15 @@ async def handle_ws(
         await conn.send(snapshot)
 
         while True:
-            raw: Any = await ws.receive_json()
+            try:
+                raw: Any = await ws.receive_json()
+            except WebSocketDisconnect:
+                raise
+            except (ValueError, KeyError):  # invalid JSON or a binary frame
+                await conn.send(
+                    {"type": "error", "code": "bad_message", "detail": "frame is not valid JSON"}
+                )
+                continue
             msg = _parse(raw)
             if isinstance(msg, str):
                 await conn.send({"type": "error", "code": "bad_message", "detail": msg})

@@ -200,6 +200,18 @@ async def test_concurrent_checkpoints_serialize(client: AsyncClient) -> None:
 # ----------------------------------------------------------------------- health
 
 
+async def test_get_category_data(client: AsyncClient) -> None:
+    sid = await create_session(client)
+    resp = await client.get(f"/sessions/{sid}/data")
+    assert resp.status_code == 200 and resp.json() == DATA
+    assert (await client.get("/sessions/nope/data")).status_code == 404
+
+
+async def test_bad_report_param_is_422(client: AsyncClient) -> None:
+    sid = await create_session(client)
+    assert (await client.get(f"/sessions/{sid}/report", params={"n": "abc"})).status_code == 422
+
+
 async def test_health_and_ready(client: AsyncClient) -> None:
     assert (await client.get("/healthz")).json() == {"status": "ok"}
     assert (await client.get("/readyz")).json() == {"status": "ready"}

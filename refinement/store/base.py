@@ -83,6 +83,15 @@ class SessionStore(Protocol):
 
     async def get_category_data(self, session_id: str) -> Json: ...
 
+    async def put_category_data(self, session_id: str, data: Json) -> None:
+        """Replace the category data wholesale.
+
+        PHASE 2 primitive (PLAN.md 9): data refinement is not enabled yet --
+        no API or agent path calls this. It exists so phase 2 can build
+        drafts/versions for data on the same store without a migration.
+        """
+        ...
+
     async def get_draft(self, session_id: str) -> Draft: ...
 
     async def record_patch(

@@ -50,8 +50,16 @@ class TurnService:
     # ------------------------------------------------------------ public API
 
     async def run_user_message(self, session_id: str, text: str, emit: Emit) -> None:
-        await self._store.append_message(session_id, {"role": "user", "text": text}, now=_now())
-        await self._run_turn(session_id, emit, turn_kind="user_message", request=text)
+        msg_seq = await self._store.append_message(
+            session_id, {"role": "user", "text": text}, now=_now()
+        )
+        await self._run_turn(
+            session_id,
+            emit,
+            turn_kind="user_message",
+            request=text,
+            source_message_id=f"msg-{msg_seq}",
+        )
 
     async def run_proposal_answer(
         self, session_id: str, proposal_id: str, option_id: str | None, text: str | None, emit: Emit
@@ -99,7 +107,7 @@ class TurnService:
 
         state.pop("pending_proposal", None)
         await self._store.put_agent_state(session_id, state)
-        await self._store.append_message(
+        msg_seq = await self._store.append_message(
             session_id,
             {
                 "role": "user",
@@ -116,7 +124,19 @@ class TurnService:
                 session_id, {"role": "assistant", "text": reply}, now=_now()
             )
             return
-        await self._run_turn(session_id, emit, turn_kind="proposal_answer", request=instruction)
+        outcome = await self._run_turn(
+            session_id,
+            emit,
+            turn_kind="proposal_answer",
+            request=instruction,
+            source_message_id=f"msg-{msg_seq}",
+        )
+        if outcome == "error":
+            # the turn died before doing anything (e.g. LLM down): put the MCQ
+            # back so the user's pending decision isn't silently lost
+            fresh = await self._store.get_agent_state(session_id)
+            fresh["pending_proposal"] = pending
+            await self._store.put_agent_state(session_id, fresh)
 
     # -------------------------------------------------------------- the turn
 
@@ -127,7 +147,9 @@ class TurnService:
         *,
         turn_kind: str,
         request: str,
-    ) -> None:
+        source_message_id: str | None = None,
+    ) -> str:
+        """Returns the turn outcome ("error" when it died before doing anything)."""
         agent_state = await self._store.get_agent_state(session_id)
         await self._track_report(session_id, agent_state, emit)
 
@@ -135,6 +157,7 @@ class TurnService:
         audit = await self._store.list_patches(session_id)
         report = await self._store.get_report(session_id, "latest")
         history = await self._store.list_messages(session_id)
+        category_data = await self._store.get_category_data(session_id)
 
         usage_before = self._llm.usage.as_dict()
         escalations = [
@@ -153,6 +176,7 @@ class TurnService:
             card=draft.card,
             audit=audit,
             report_summary=json.dumps(report, indent=1)[:4000],
+            data_summary=json.dumps(category_data, indent=1)[:2000],
             history="\n".join(
                 f"{m['body'].get('role', '?')}: {m['body'].get('text', '')}"
                 for m in history[-self._history_limit :]
@@ -166,8 +190,12 @@ class TurnService:
             final = cast(TurnState, await graph.ainvoke(initial))
         except LlmUnavailable as exc:
             # degraded mode (PLAN.md 4.5): the turn fails visibly, REST reads live on
+            logger.warning(
+                "turn failed: llm unavailable",
+                extra={"session_id": session_id, "turn_kind": turn_kind},
+            )
             await emit({"type": "error", "code": "llm_unavailable", "detail": str(exc)})
-            return
+            return "error"
 
         outcome = final.get("outcome", "failed")
         reply = final.get("reply", "")
@@ -179,7 +207,7 @@ class TurnService:
                 ops,
                 seq=(await self._store.get_meta(session_id)).patch_count + 1,
                 rationale=final.get("ops_summary", "change"),
-                source_message_id=None,
+                source_message_id=source_message_id,
                 now=_now(),
             )
             await self._store.record_patch(
@@ -230,6 +258,7 @@ class TurnService:
                 "duration_ms": int((time.monotonic() - started) * 1000),
             },
         )
+        return outcome
 
     # ------------------------------------------------- convergence (PLAN 5.2)
 

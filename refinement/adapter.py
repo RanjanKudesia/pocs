@@ -9,7 +9,6 @@ the service changes.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from dataclasses import dataclass
 from typing import Protocol
@@ -120,14 +119,10 @@ def oscillation_check(audit: list[AppliedPatch], new_ops: list[dict[str, Json]])
     instead of applying.
     """
     reverted_territory: dict[str, int] = {}  # pointer -> seq of the undo/revert
-    undone: set[int] = set()
     for patch in audit:
         if patch.kind in ("undo", "revert"):
             for ptr in touched_pointers(patch.ops):
                 reverted_territory[ptr] = patch.seq
-            if patch.kind == "undo" and patch.rationale.startswith("undo of patch #"):
-                with contextlib.suppress(ValueError):
-                    undone.add(int(patch.rationale.removeprefix("undo of patch #")))
     warnings: list[str] = []
     for ptr in touched_pointers(new_ops):
         for reverted_ptr, seq in reverted_territory.items():

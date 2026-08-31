@@ -96,6 +96,10 @@ class MemorySessionStore:
     async def get_category_data(self, session_id: str) -> Json:
         return copy.deepcopy(self._get(session_id).category_data)
 
+    async def put_category_data(self, session_id: str, data: Json) -> None:
+        # phase-2 primitive; see SessionStore.put_category_data
+        self._get(session_id).category_data = copy.deepcopy(data)
+
     async def get_draft(self, session_id: str) -> Draft:
         return copy.deepcopy(self._get(session_id).draft)
 
