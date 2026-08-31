@@ -3,6 +3,11 @@
 Envelopes carry a per-connection seq. Turns are serialized per session via the
 same SessionLocks the checkpoint endpoint uses (PLAN.md 4.4): a message that
 arrives mid-turn waits its turn; the client is told `state: busy` first.
+
+Rendering contract for the FE: the `text` of `assistant_delta` /
+`assistant_message` and the `question` of `proposal` are **markdown** (tables,
+code blocks, headers, emphasis) and should be rendered like a Claude chat
+reply, streaming deltas into the same bubble. Option labels are plain text.
 """
 
 from __future__ import annotations

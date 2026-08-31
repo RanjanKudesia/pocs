@@ -142,7 +142,10 @@ def build_turn_graph(ctx: TurnContext) -> CompiledStateGraph[TurnState, None, Tu
         options.append({"id": "cancel", "label": "Cancel this change", "instruction": ""})
         return {
             "conflict_explanation": explanation,
-            "question": f"This change looks risky: {explanation} How should we proceed?",
+            "question": (
+                f"Before I apply this, one thing worth pausing on: {explanation} "
+                "How would you like to proceed?"
+            ),
             "options": options,
         }
 
@@ -176,7 +179,14 @@ def build_turn_graph(ctx: TurnContext) -> CompiledStateGraph[TurnState, None, Tu
         return {"outcome": "answered", "reply": "".join(chunks)}
 
     async def fail(state: TurnState) -> TurnState:
-        return {"outcome": "failed", "reply": f"I could not make that change: {state['error']}"}
+        return {
+            "outcome": "failed",
+            "reply": (
+                "I tried a few ways to make that change but couldn't get a valid patch "
+                f"together — {state['error']}\n\nCould you rephrase what you'd like "
+                "changed, or point me at the exact spot in the card?"
+            ),
+        }
 
     g: StateGraph[TurnState, None, TurnState, TurnState] = StateGraph(TurnState)
     for name, fn in [

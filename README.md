@@ -79,6 +79,12 @@ Connect to `/sessions/{id}/ws`. Every server frame carries a per-connection
 connect snapshot includes any pending MCQ, so reconnects resume cleanly —
 full shapes in [refinement/api/ws.py](refinement/api/ws.py).
 
+**Rendering:** assistant `text` and proposal `question` are **markdown** —
+tables, code blocks, headers, lists. The FE should render them like a Claude
+chat reply, streaming `assistant_delta` frames into the same bubble. The agent
+is deliberately conversational: casual messages get a natural human reply, not
+a canned redirect.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).
